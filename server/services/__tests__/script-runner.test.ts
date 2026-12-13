@@ -281,3 +281,10 @@ Deno.test("runScript: request object is frozen", async () => {
   // In strict mode, assigning to frozen object throws
   assertEquals(result.response!.body, "frozen");
 });
+
+Deno.test("runScript: a loop that never yields is stopped by the 10-second timeout", async () => {
+  const result = await runScript("while (true) {}", BASE_REQUEST);
+
+  assertEquals(result.success, false);
+  assertEquals(result.error?.includes("timed out (10s limit)"), true);
+});
