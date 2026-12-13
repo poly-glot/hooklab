@@ -3,13 +3,15 @@
  *
  * SECURITY MODEL:
  * - Deno worker isolation (separate V8 isolate)
- * - ZERO permissions (no net, fs, env, run, ffi, sys, hrtime)
- * - Timeout enforcement (5 seconds)
- * - No access to parent scope or Deno APIs
+ * - ZERO permissions (no net, read, write, env, run, ffi, sys)
+ * - A 5-second timer for scripts that await; a script that never yields is
+ *   stopped by the parent's 10-second timeout in services/script-runner.ts
+ * - No access to parent scope
  *
  * The Deno permission model is the PRIMARY security boundary.
- * Even if user code accesses Function/eval/globalThis, dangerous APIs
- * (Deno, fetch, etc.) are undefined because permissions are not granted.
+ * The wrapper shadows Deno, fetch and similar names, but a script can still
+ * reach the real global through Function('return this')(). Deno and fetch
+ * exist there; every call that needs a permission throws NotCapable.
  *
  * This worker receives:
  *   { script: string, request: { method, headers, query, body, url } }

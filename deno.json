@@ -9,6 +9,7 @@
     "check": "cd server && deno check --all main.ts",
     "lint": "cd server && deno lint",
     "fmt": "cd server && deno fmt --check",
-    "test:server": "cd server && deno test --no-check --allow-net --allow-read --allow-env --ignore=routes/__tests__/seed-fix.test.ts --ignore=middleware/__tests__/auth.test.ts --ignore=services/__tests__/script-runner.test.ts --ignore=workers/__tests__/sandbox-security.spec.ts"
+    "test:server": "cd server && FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno test --no-check --unstable-worker-options --allow-net --allow-read --allow-env --ignore=routes/__tests__/seed-fix.test.ts",
+    "test:server:emulator": "cd server && FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno test --no-check --unstable-worker-options --allow-net --allow-read --allow-env"
   }
 }
