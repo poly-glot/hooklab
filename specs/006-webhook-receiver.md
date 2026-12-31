@@ -62,6 +62,7 @@ A public HTTP endpoint that accepts incoming webhook requests on any HTTP method
 - A body that cannot be read to the end is an error, so the script does not run and nothing is logged
 - Script execution timeout is 10 seconds (outer limit)
 - If the endpoint does not exist, a 404 JSON error is returned
+- A request past the owner's daily limit gets 429 and is not logged (see [022 - Quota Management](022-quota-management.md))
 - Request logs are stored even when script execution fails
 - The response is constructed from raw `Response` object to allow custom headers
 - Every reply under `/w/` carries `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`, set by `server/main.ts` after the script's headers

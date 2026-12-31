@@ -9,11 +9,11 @@ import { REPORT_QUOTAS } from "../config.ts";
 import type { QuotaStatus } from "../types.ts";
 import { getDocument, incrementFields } from "./firebase-admin.ts";
 
-function todayKey(): string {
+export function todayKey(): string {
   return new Date().toISOString().split("T")[0]; // "2026-03-28"
 }
 
-function quotaDocId(userId: string): string {
+export function quotaDocId(userId: string): string {
   return `${userId}_${todayKey()}`;
 }
 

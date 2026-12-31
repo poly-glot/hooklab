@@ -157,7 +157,7 @@ Hooklab uses a hybrid architecture: Firebase handles authentication, data storag
 
 1. Any HTTP method to `/w/{endpointId}` reaches one public handler. No authentication is needed.
 2. The server reads the endpoint from Firestore. An unknown id returns 404, and so does a disabled endpoint.
-3. More than 100 requests a minute to one endpoint return 429. A body over 1 MiB returns 413.
+3. More than 100 requests a minute to one endpoint return 429. So does every request past the owner's daily limit: 100 a day for guests and 10,000 for registered users, across all their endpoints. A body over 1 MiB returns 413.
 4. If the endpoint has a script, it runs in the sandbox and its status, headers and body become the reply. If the script fails or times out, the caller gets status 500 with `{"error":"Script execution failed"}`.
 5. If the endpoint has no script, the stored default status, content type and body are returned.
 6. The request and reply are written to the Firestore `executions` collection and streamed to BigQuery. Both writes run after the reply is built, and a failure is only logged.
@@ -260,6 +260,7 @@ analytics/                        # written by /api/internal/aggregate; readable
 
 report_history/                   # server only; no client access
 report_quotas/                    # server only; no client access
+webhook_quotas/                   # server only; one count for each owner and UTC day
 ```
 
 Firestore has five composite indexes, defined in `firestore.indexes.json`.
@@ -359,7 +360,7 @@ Defined in `firestore.rules`:
 | **Endpoint creation**        | Clients cannot create endpoints; the API does, after checking the limit (10 for guests, 50 for registered users) |
 | **Execution write lockdown** | Clients cannot write executions; only the server can                                                 |
 | **Input validation**         | Endpoint names must be non-empty strings of at most 100 characters; scripts are limited to 65,536    |
-| **Server-only collections**  | `report_history` and `report_quotas` have no client rules                                            |
+| **Server-only collections**  | `report_history`, `report_quotas` and `webhook_quotas` have no client rules                                     |
 
 The rules tests in `client/src/__tests__/firestore.rules.spec.ts` run against the Firestore emulator. They do not cover the chat subcollections.
 
@@ -413,7 +414,7 @@ Every reply under `/w/` also carries `Content-Security-Policy: sandbox`, set aft
 
 - **CORS** applies to `/api/*`. Allowed origins come from `ALLOWED_ORIGINS`. The default is `http://localhost:5173` and `http://localhost:3000`.
 - **Token verification.** `/api/auth/me`, `/api/auth/seed`, `/api/endpoints/*` and `/api/reports/*` require a Firebase ID token. The server checks its RS256 signature against Google's certificates, then the expiry, issuer, audience and subject.
-- **Webhook receiver** (`/w/*`) is intentionally public -- it must accept requests from any external system. It is limited to 100 requests a minute per endpoint and 1 MiB per body.
+- **Webhook receiver** (`/w/*`) is intentionally public -- it must accept requests from any external system. It is limited to 100 requests a minute per endpoint, the owner's daily limit, and 1 MiB per body.
 - **Body size.** Every request body, on `/api/*` and `/w/*`, is limited to 1 MiB. The server counts the bytes as they arrive and stops reading past the limit, so a request that does not declare its length cannot fill the memory.
 - **Internal routes** (`/api/internal/*`) need an OIDC token from the scheduler's service account. The server checks the signature, issuer, audience (`INTERNAL_OIDC_AUDIENCE`) and email (`INTERNAL_SCHEDULER_EMAIL`). If either variable is empty, every token is rejected. When `K_SERVICE` is not set (local development), the routes accept every request.
 - **Email link route** sends at most one link per address every 60 seconds.
@@ -422,12 +423,12 @@ Every reply under `/w/` also carries `Content-Security-Policy: sandbox`, set aft
 
 ## Known Limits
 
-- **Daily execution quota is not enforced.** `quotas.maxExecutionsPerDay` (100 for guests, 10,000 for registered users) is stored on the user document, but no code counts requests against it.
+- **A new guest account starts with new limits.** Anonymous accounts are free to create, so the guest limits hold for one account, not for one person.
+- **Limits can be passed by a small margin.** The daily counts are read before the work and written after, so requests that arrive together can each pass the check.
 - **No per-Worker memory or CPU limit.** Deno has no such setting. Scripts are limited by size, time and the number that run at once. A script that uses up the memory stops the whole server instance, not only its own Worker.
 - **The script cap is shared.** All endpoints on an instance use the same 20 places, so one busy endpoint can take them from the others.
 - **Rate limits are per server instance.** The webhook limit, the reporting spacing and the email-link limit are held in memory on each Cloud Run instance.
-- **Counters are not maintained.** Nothing increments `totalExecutions` or `usedExecutionsToday`. The dashboard card for an endpoint shows `totalExecutions`.
-- **The cleanup resets quotas for the first 1,000 users only.**
+- **Counters are not maintained.** Nothing increments `totalExecutions`. The dashboard card for an endpoint shows `totalExecutions`.
 - **End-to-end tests do not run in CI.** See the [Scripts Reference](#scripts-reference).
 
 ---
@@ -685,7 +686,7 @@ This repository holds no Terraform. The infrastructure is defined in the separat
 
 The server exposes two internal routes, both verified with an OIDC token:
 
-- `POST /api/internal/cleanup` deletes executions older than 30 days and resets `quotas.usedExecutionsToday` to 0 for up to 1,000 users.
+- `POST /api/internal/cleanup` deletes executions older than 30 days and the webhook counts of earlier days.
 - `POST /api/internal/aggregate` reads up to 10,000 of today's executions and writes one `analytics/{YYYYMMDD}` document.
 
 The schedule that calls them is not defined in this repository.
