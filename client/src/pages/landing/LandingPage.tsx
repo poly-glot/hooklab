@@ -218,7 +218,7 @@ export default function LandingPage() {
               webhooks in real time
           </h1>
           <p className={styles.lpHeroSubtitle}>
-            Create unlimited endpoints, capture every request payload, and write
+            Create endpoints, capture every request payload, and write
             custom JavaScript to transform responses — all from a single,
             developer-focused dashboard.
           </p>
@@ -314,7 +314,7 @@ export default function LandingPage() {
               </li>
               <li>
                 <span className={styles.lpListMarker} />
-                5-second timeout with zero-permission sandbox
+                10-second limit on every script, in a zero-permission sandbox
               </li>
               <li>
                 <span className={styles.lpListMarker} />
@@ -338,7 +338,7 @@ export default function LandingPage() {
           <div className={styles.lpSplitText}>
             <p className={styles.lpSectionLabel}>MULTIPLE ENDPOINTS</p>
             <h2 className={cn(styles.lpSectionTitle, styles.lpSectionTitleLeft)}>
-              One dashboard, unlimited endpoints
+              One dashboard, all your endpoints
             </h2>
             <p className={styles.lpSplitDesc}>
               Organize your webhook testing by integration. Create dedicated endpoints

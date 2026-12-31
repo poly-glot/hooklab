@@ -51,25 +51,24 @@ The server treats the message from the Worker as untrusted. A script can reach t
 ```typescript
 {
   net: false, read: false, write: false, env: false,
-  run: false, ffi: false, sys: false, hrtime: false
+  run: false, ffi: false, sys: false
 }
 ```
 
 ### Source Code Analysis (blocked patterns)
 | Pattern | Reason |
 |---------|--------|
-| `\bDeno\b` | Deno runtime access |
 | `\bimport\s*\(` | Dynamic import |
 | `\bimport\s+` | Static import |
 | `\brequire\s*\(` | Node.js require |
-| `\bprocess\b` | Node process global |
-| `\b__proto__\b` | Prototype pollution |
-| `\bconstructor\s*\[` | Constructor access |
-| `\bgetPrototypeOf\b` | Prototype chain walking |
+
+These checks give the author a clear error. They are not a security boundary: a script can build the same text at run time.
 
 ### Global Shadowing
 These identifiers are passed as `undefined` parameters to the IIFE:
-`Deno`, `fetch`, `XMLHttpRequest`, `WebSocket`, `Worker`, `SharedWorker`, `importScripts`, `eval`, `Function`, `globalThis`, `self`, `postMessage`, `close`, `addEventListener`, `removeEventListener`
+`Deno`, `fetch`, `XMLHttpRequest`, `WebSocket`, `Worker`, `SharedWorker`, `importScripts`, `globalThis`, `self`, `postMessage`, `close`, `addEventListener`, `removeEventListener`
+
+`eval` and `Function` are not shadowed, so a script can reach the real global object through `Function("return this")()`. `Deno` and `fetch` exist there, and every call that needs a permission throws `NotCapable`. The permissions are the boundary; the shadowing only makes the intent clear.
 
 ### Output Sanitization (on the server)
 - **Status code**: Clamped to integer in range [100, 599]
@@ -96,11 +95,10 @@ See [003 - Script Editor](003-script-editor.md) for ScriptRequest and ScriptResp
 - `--unstable-worker-options` flag for Deno permission sandboxing
 
 ## Current Status
-**Implemented** -- Fully functional with dual timeout layers, comprehensive pattern blocking, and output sanitization.
+**Implemented** -- Fully functional with dual timeout layers, a concurrency cap, and output sanitization on the server.
 
 ## Technical Notes
 - The Dockerfile runs Deno with `--unstable-worker-options` to enable per-worker permission configuration.
 - `new Function("request", wrappedScript)` is used for dynamic code evaluation. This is intentional and the only way to execute user scripts without `eval`.
-- The worker is created fresh for each script execution (no pooling), which has a cold-start cost but provides maximum isolation.
+- The worker is created fresh for each script execution (no pooling), which has a cold-start cost but no script sees what an earlier one left behind.
 - The `@ts-ignore` comment on the worker creation options acknowledges that `deno.permissions` is a Deno-specific extension not in the standard Worker API types.
-- There is a subtle security consideration: while `Function` is in the blocked globals list (shadowed as undefined inside the script), the `new Function()` is used in the wrapper itself before the user script runs. This is safe because the wrapper is controlled code.

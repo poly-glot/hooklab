@@ -64,10 +64,10 @@ interface ScriptResponse {
 
 ## Business Rules
 - Script size is limited to 64 KB
-- Script execution has a 5-second timeout (sandbox worker) with a 10-second outer timeout (script-runner)
+- A script that awaits is stopped after 5 seconds (sandbox worker). A script that never yields is stopped after 10 seconds (script-runner)
 - Response body is limited to 1 MB
 - HTTP status code is clamped to 100-599
-- Blocked dangerous patterns in scripts: `Deno`, `import()`, `import` statements, `require()`, `process`, `__proto__`, `constructor[`, `getPrototypeOf`
+- Blocked patterns in scripts: `import()`, `import` statements, `require()`
 - Blocked global access: `Deno`, `fetch`, `XMLHttpRequest`, `WebSocket`, `Worker`, `SharedWorker`, `importScripts`, `eval`, `Function`, `globalThis`, `self`, `postMessage`, `close`, `addEventListener`, `removeEventListener`
 - Blocked response headers: `Set-Cookie`, `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`
 - Header names must match `/^[a-zA-Z0-9\-]+$/`; CRLF characters stripped from header values
@@ -84,7 +84,7 @@ interface ScriptResponse {
 **Implemented** -- The client-side editor is fully functional with save, reset, test, API reference, and example loading. Server-side sandboxed execution is implemented in the Deno server. The ScriptEditor component is imported in EndpointDetail but the current EndpointDetail page does not render it in its main view (it focuses on request inspection).
 
 ## Technical Notes
-- The sandbox uses a Deno Worker with `deno.permissions` set to deny all: `net: false, read: false, write: false, env: false, run: false, ffi: false, sys: false, hrtime: false`.
+- The sandbox uses a Deno Worker with `deno.permissions` set to deny all: `net: false, read: false, write: false, env: false, run: false, ffi: false, sys: false`.
 - The script is wrapped in an async IIFE with dangerous globals shadowed as `undefined` parameters.
 - `new Function()` is used to create the handler, which is a necessary use of dynamic code evaluation.
 - The Test button sends a real HTTP request to the webhook URL, so the script must be saved first to test the latest version server-side (though the test sends to whatever is deployed).
