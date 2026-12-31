@@ -85,6 +85,12 @@ export const SCRIPT_GLOBAL_TIMEOUT = 10_000;
 /** Script execution timeout inside worker (milliseconds) - 5 seconds */
 export const SCRIPT_WORKER_TIMEOUT = 5_000;
 
+export const MAX_CONCURRENT_SCRIPTS = 20;
+
+export const WORKER_SHUTDOWN_TIME = 2_000;
+
+export const SCRIPT_RETRY_AFTER_SECONDS = 2;
+
 /** Rate limit window duration (milliseconds) - 1 minute */
 export const RATE_LIMIT_WINDOW = 60_000;
 

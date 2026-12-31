@@ -23,6 +23,19 @@ A secure execution environment for user-defined JavaScript scripts using Deno Wo
 1. **Inner timeout** (5 seconds): `Promise.race` inside the worker between script execution and a setTimeout rejection
 2. **Outer timeout** (10 seconds): In script-runner.ts, a setTimeout that forcibly terminates the worker
 
+The outer timeout is the one that always holds. `terminate()` returns at once, but Deno waits about 2 seconds before it stops a script that never yields (measured on Deno 2.5.6), and the script uses CPU until then.
+
+### Concurrency Cap
+`MAX_CONCURRENT_SCRIPTS` (20) limits the Workers on one server instance. A Worker stopped by the outer timeout keeps its place for `WORKER_SHUTDOWN_TIME` (2 seconds). Past the cap, `runScript` starts no Worker and returns `busy: true`, and the webhook replies with 503 and `Retry-After: 2`. The cap is shared by every endpoint on the instance.
+
+A script that posts its own result and then loops leaves its Worker running for up to 2 seconds that the cap does not count.
+
+### What Deno Cannot Limit
+- **Memory.** `deno.permissions` has no heap setting, and a Worker shares the process with the server. When a script exhausts the V8 heap, the whole process exits (measured on Deno 2.5.6, exit code 133) and `onerror` never runs. Every request on that instance fails until Cloud Run replaces it.
+- **CPU.** A Worker can use a full core until it is stopped.
+
+Containing either one needs a separate process or service for scripts.
+
 ### Execution Pipeline
 ```
 Worker:  Pattern Analysis -> Wrapping in IIFE -> new Function() ->
@@ -75,7 +88,7 @@ See [003 - Script Editor](003-script-editor.md) for ScriptRequest and ScriptResp
 - The request object is frozen (`Object.freeze`) before passing to the script
 - If the script returns no body, `JSON.stringify(result)` is used as fallback
 - If headers returned by the script are invalid (non-object, non-string values), the default `Content-Type: application/json` is used
-- Worker errors (crash, OOM) are caught and returned as `{ success: false, error }`
+- An uncaught error in the Worker is returned as `{ success: false, error }`. Running out of memory is not caught; see "What Deno Cannot Limit"
 - The worker is always terminated after execution (success, failure, or timeout)
 
 ## Dependencies

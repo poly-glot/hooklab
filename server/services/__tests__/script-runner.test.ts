@@ -9,6 +9,7 @@
  */
 
 import { assertEquals } from "@std/assert";
+import { MAX_CONCURRENT_SCRIPTS } from "../../config.ts";
 import { runScript } from "../script-runner.ts";
 import type { ScriptRequest, ScriptResult } from "../../types.ts";
 
@@ -349,9 +350,40 @@ Deno.test("runScript: request object is frozen", async () => {
   assertEquals(result.response!.body, "frozen");
 });
 
+Deno.test("runScript: scripts over the concurrency cap are refused, then accepted again", async () => {
+  const start = () =>
+    runScript(
+      "await new Promise((resolve) => setTimeout(resolve, 200)); return {};",
+      BASE_REQUEST,
+    );
+  const results = await Promise.all(
+    Array.from({ length: MAX_CONCURRENT_SCRIPTS + 3 }, start),
+  );
+
+  assertEquals(
+    results.filter((r) => r.success).length,
+    MAX_CONCURRENT_SCRIPTS,
+  );
+  assertEquals(results.filter((r) => r.busy).length, 3);
+  assertEquals((await start()).success, true);
+});
+
 Deno.test("runScript: a loop that never yields is stopped by the 10-second timeout", async () => {
   const result = await runScript("while (true) {}", BASE_REQUEST);
 
   assertEquals(result.success, false);
   assertEquals(result.error?.includes("timed out (10s limit)"), true);
+
+  const next = await Promise.all(
+    Array.from(
+      { length: MAX_CONCURRENT_SCRIPTS },
+      () => runScript("return {};", BASE_REQUEST),
+    ),
+  );
+
+  assertEquals(
+    next.filter((r) => r.busy).length,
+    1,
+    "the stopped Worker keeps its place while it shuts down",
+  );
 });

@@ -389,6 +389,8 @@ On top of the permissions:
 
 **Timeouts.** A 5-second timer inside the Worker stops scripts that await. A script that never yields cannot be stopped by that timer, so the server also terminates the Worker after 10 seconds.
 
+**Concurrency.** Each server instance runs at most 20 scripts at once. A webhook that arrives when every place is taken gets status 503 with `Retry-After: 2`, and is still logged. Deno needs up to 2 seconds to stop a Worker that never yields, so a script that hits the 10-second limit keeps its place for those 2 seconds.
+
 **Failures.** If a script fails or times out, the caller receives status 500 with `{"error":"Script execution failed"}`. The endpoint's default reply is not used. It applies only when the endpoint has no script.
 
 ### HTTP Security Headers
@@ -423,7 +425,8 @@ Every reply under `/w/` also carries `Content-Security-Policy: sandbox`, set aft
 
 - **Daily execution quota is not enforced.** `quotas.maxExecutionsPerDay` (100 for guests, 10,000 for registered users) is stored on the user document, but no code counts requests against it.
 - **Endpoint limits are not yet enforced on every path.** The limits are 10 endpoints for guests and 50 for registered users.
-- **No per-Worker memory or CPU limit.** Scripts are limited by size and time only, and a new Worker is created for every request that has a script.
+- **No per-Worker memory or CPU limit.** Deno has no such setting. Scripts are limited by size, time and the number that run at once. A script that uses up the memory stops the whole server instance, not only its own Worker.
+- **The script cap is shared.** All endpoints on an instance use the same 20 places, so one busy endpoint can take them from the others.
 - **Rate limits are per server instance.** The webhook limit, the reporting spacing and the email-link limit are held in memory on each Cloud Run instance.
 - **Counters are not maintained.** Nothing increments `totalExecutions` or `usedExecutionsToday`. The dashboard card for an endpoint shows `totalExecutions`.
 - **Deleting an endpoint in the web app removes only the endpoint document.** Its executions go with the 30-day cleanup.

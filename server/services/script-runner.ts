@@ -6,14 +6,26 @@
  */
 
 import {
+  MAX_CONCURRENT_SCRIPTS,
   MAX_REQUEST_BODY_SIZE,
   MAX_RESPONSE_BODY_SIZE,
   MAX_SCRIPT_ERROR_LENGTH,
   MAX_SCRIPT_LENGTH,
   SCRIPT_GLOBAL_TIMEOUT,
+  WORKER_SHUTDOWN_TIME,
 } from "../config.ts";
 import type { ScriptRequest, ScriptResult } from "../types.ts";
 import { sanitizeHeaders, sanitizeStatusCode } from "../utils/sanitizers.ts";
+
+let runningScripts = 0;
+let shutdownDeadlines: number[] = [];
+
+function hasFreeSlot(): boolean {
+  const now = Date.now();
+  shutdownDeadlines = shutdownDeadlines.filter((deadline) => deadline > now);
+
+  return runningScripts + shutdownDeadlines.length < MAX_CONCURRENT_SCRIPTS;
+}
 
 function failure(error: unknown): ScriptResult {
   return {
@@ -84,6 +96,11 @@ export async function runScript(
     };
   }
 
+  if (!hasFreeSlot()) {
+    return { ...failure("Too many scripts are running"), busy: true };
+  }
+  runningScripts++;
+
   return new Promise((resolve) => {
     let worker: Worker | null = null;
     let resolved = false;
@@ -91,6 +108,7 @@ export async function runScript(
     const safeResolve = (result: ScriptResult) => {
       if (resolved) return;
       resolved = true;
+      runningScripts--;
       clearTimeout(timeout);
       if (worker) {
         try { worker.terminate(); } catch { /* ignore */ }
@@ -101,6 +119,7 @@ export async function runScript(
 
     // Global timeout: kill worker after configured timeout
     const timeout = setTimeout(() => {
+      shutdownDeadlines.push(Date.now() + WORKER_SHUTDOWN_TIME);
       safeResolve({
         success: false,
         error: `Script execution timed out (${SCRIPT_GLOBAL_TIMEOUT / 1000}s limit)`,

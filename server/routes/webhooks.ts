@@ -10,6 +10,7 @@ import {
   MAX_REQUESTS_PER_MINUTE,
   MAX_WEBHOOK_BODY_SIZE,
   RATE_LIMIT_WINDOW,
+  SCRIPT_RETRY_AFTER_SECONDS,
 } from "../config.ts";
 import {
   getEndpoint,
@@ -112,6 +113,15 @@ webhooks.all("/:endpointId", async (c) => {
       responseStatus = result.response.status;
       responseHeaders = result.response.headers;
       responseBody = result.response.body;
+    } else if (result.busy) {
+      responseBody = JSON.stringify({
+        error: "Too many scripts are running. Try again in a moment.",
+      });
+      responseStatus = 503;
+      responseHeaders = {
+        "Content-Type": "application/json",
+        "Retry-After": String(SCRIPT_RETRY_AFTER_SECONDS),
+      };
     } else if (!result.success) {
       console.error(
         `[ScriptError] endpoint=${endpointId}: ${result.error}`,

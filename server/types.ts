@@ -151,6 +151,7 @@ export interface ScriptResult {
   };
   /** Error message (if failed) */
   error?: string;
+  busy?: boolean;
 }
 
 /** Message sent to sandbox worker */
