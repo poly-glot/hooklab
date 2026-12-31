@@ -142,11 +142,11 @@ Hooklab uses a hybrid architecture: Firebase handles authentication, data storag
 
 1. **Firebase Hosting** serves the Vite-built React SPA from `client/dist`. Rewrites send `/api/**` and `/w/**` to the Cloud Run service `hooklab-api` in `europe-west2`.
 2. **Firebase Auth** issues tokens for anonymous guests, Google, email and password, and passwordless email links. The client sends the ID token as a Bearer token, and the server verifies it against Google's public certificates.
-3. **Firestore** (the named database `hooklab`) stores users, endpoints, execution logs and chat conversations. The web app creates and edits endpoints and reads executions directly through the client SDK, under the security rules.
+3. **Firestore** (the named database `hooklab`) stores users, endpoints, execution logs and chat conversations. The web app edits endpoints and reads endpoints and executions directly through the client SDK, under the security rules. It creates and deletes endpoints through the API, so that the server applies the limits.
 4. **Cloud Run** hosts the Deno API server (Hono framework):
    - **Auth routes** (`/api/auth/me`, `/api/auth/seed`) -- profile lookup and guest demo data
    - **Email link route** (`/api/email-auth/send-link`) -- sends the passwordless sign-in email through Resend
-   - **Endpoint routes** (`/api/endpoints/*`) -- endpoint and request-log REST API; the web app uses it to delete request logs
+   - **Endpoint routes** (`/api/endpoints/*`) -- endpoint and request-log REST API; the web app uses it to create and delete endpoints and to delete request logs
    - **Webhook receiver** (`/w/:endpointId`) -- catches any HTTP method, runs the endpoint's script, records the request
    - **Reporting routes** (`/api/reports/*`) -- the reporting chat
    - **Internal routes** (`/api/internal/cleanup`, `/api/internal/aggregate`) -- scheduled jobs
@@ -208,13 +208,9 @@ users/
     displayName: string
     createdAt: timestamp
     lastLoginAt: timestamp
-    endpointCount: number
-    seeded: boolean               # set when guest demo data was created
-    quotas: {
-      maxEndpoints: number        # 10 for guests, 50 for registered
-      maxExecutionsPerDay: number # 100 for guests, 10000 for registered; stored, not enforced
-      usedExecutionsToday: number # reset to 0 by the cleanup job; nothing increments it
-    }
+    endpointCount: number         # written by the server only
+    seeded: boolean               # set by the server when guest demo data was created
+    quotas: map                   # on older documents only; nothing reads it
     conversations/
       {conversationId}/           # reporting chat
         name: string
@@ -272,8 +268,8 @@ Firestore has five composite indexes, defined in `firestore.indexes.json`.
 
 | Collection   | Key Field             | Description                                                                 |
 |--------------|-----------------------|-----------------------------------------------------------------------------|
-| `users`      | `quotas.maxEndpoints` | Guest users: 10 (six are the seeded demo endpoints), registered users: 50   |
-| `users`      | `endpointCount`       | Endpoints the user has                                                      |
+| `users`      | `isAnonymous`         | `false` only for a registered account; a guest's token cannot set it        |
+| `users`      | `endpointCount`       | Endpoints the user has; the limit counts the endpoints themselves           |
 | `endpoints`  | `script`              | User-defined JavaScript executed on each incoming request                   |
 | `endpoints`  | `defaultStatusCode`   | Reply status used when the endpoint has no script                           |
 | `executions` | `responseStatus`      | HTTP status code returned to the caller                                     |
@@ -357,8 +353,10 @@ Defined in `firestore.rules`:
 | **Owner-only reads**         | Users, endpoints, executions and chat history can be read only by their owner                        |
 | **Analytics**                | Any signed-in user can read `analytics`; no client can write it                                      |
 | **Field allow-lists**        | Creates and updates on users and endpoints may only contain the listed fields                        |
-| **Immutable fields**         | `createdAt`, `quotas.maxEndpoints` and `quotas.maxExecutionsPerDay` cannot change; endpoints also keep `userId` and `totalExecutions` |
-| **Guest cap**                | An anonymous user cannot create an endpoint when their user document's `endpointCount` is 10 or more |
+| **Immutable fields**         | `createdAt` cannot change; endpoints also keep `userId` and `totalExecutions` |
+| **Server-managed fields**    | A client cannot set or change `endpointCount`, `quotas` or `seeded` on a user document               |
+| **Account tier**             | A guest cannot mark their own document as a registered account                                       |
+| **Endpoint creation**        | Clients cannot create endpoints; the API does, after checking the limit (10 for guests, 50 for registered users) |
 | **Execution write lockdown** | Clients cannot write executions; only the server can                                                 |
 | **Input validation**         | Endpoint names must be non-empty strings of at most 100 characters; scripts are limited to 65,536    |
 | **Server-only collections**  | `report_history` and `report_quotas` have no client rules                                            |
@@ -425,12 +423,10 @@ Every reply under `/w/` also carries `Content-Security-Policy: sandbox`, set aft
 ## Known Limits
 
 - **Daily execution quota is not enforced.** `quotas.maxExecutionsPerDay` (100 for guests, 10,000 for registered users) is stored on the user document, but no code counts requests against it.
-- **Endpoint limits are not yet enforced on every path.** The limits are 10 endpoints for guests and 50 for registered users.
 - **No per-Worker memory or CPU limit.** Deno has no such setting. Scripts are limited by size, time and the number that run at once. A script that uses up the memory stops the whole server instance, not only its own Worker.
 - **The script cap is shared.** All endpoints on an instance use the same 20 places, so one busy endpoint can take them from the others.
 - **Rate limits are per server instance.** The webhook limit, the reporting spacing and the email-link limit are held in memory on each Cloud Run instance.
 - **Counters are not maintained.** Nothing increments `totalExecutions` or `usedExecutionsToday`. The dashboard card for an endpoint shows `totalExecutions`.
-- **Deleting an endpoint in the web app removes only the endpoint document.** Its executions go with the 30-day cleanup.
 - **The cleanup resets quotas for the first 1,000 users only.**
 - **End-to-end tests do not run in CI.** See the [Scripts Reference](#scripts-reference).
 

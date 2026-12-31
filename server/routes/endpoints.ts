@@ -86,18 +86,12 @@ endpoints.post("/", async (c) => {
     return c.json({ error: validation.errors?.[0]?.message || "Invalid input" }, 400);
   }
 
-  // Server-side quota enforcement (Firestore rules only apply to client SDK,
-  // not Admin SDK writes — so we must check here too)
-  const userDoc = await getDocument("users", userId);
-  const quota = checkEndpointQuota(
-    userDoc?.endpointCount as number | undefined,
-    userDoc?.quotas?.maxEndpoints as number | undefined,
-    isAnonymous,
-  );
+  const owned = await getEndpointsByUser(userId);
+  const quota = checkEndpointQuota(owned.length, isAnonymous);
 
   if (!quota.allowed) {
     return c.json({
-      error: `Endpoint limit reached (${quota.maxEndpoints}). ${isAnonymous ? "Sign up for a higher quota." : "Contact support to increase your limit."}`,
+      error: `Endpoint limit reached (${quota.maxEndpoints}). ${isAnonymous ? "Sign up for a higher quota." : "Delete an endpoint to make room."}`,
     }, 429);
   }
 

@@ -13,6 +13,37 @@ import {
   Timestamp,
 } from "firebase/firestore";
 
+function registeredUser() {
+  return {
+    createdAt: serverTimestamp(),
+    email: "user@example.com",
+    isAnonymous: false,
+  };
+}
+
+function serverManagedFields() {
+  return {
+    endpointCount: 6,
+    quotas: { maxEndpoints: 50, maxExecutionsPerDay: 10000, usedExecutionsToday: 100 },
+    seeded: true,
+  };
+}
+
+function endpointOwnedBy(userId: string) {
+  return {
+    createdAt: serverTimestamp(),
+    defaultBody: '{"ok": true}',
+    defaultContentType: "application/json",
+    defaultStatusCode: 200,
+    isActive: true,
+    name: "Payment Webhooks",
+    script: "return { status: 200 };",
+    totalExecutions: 0,
+    updatedAt: serverTimestamp(),
+    userId,
+  };
+}
+
 describe("Firestore Security Rules", () => {
   // ── Unauthenticated users ───────────────────────────────────────────
   describe("Unauthenticated users", () => {
@@ -93,7 +124,6 @@ describe("Firestore Security Rules", () => {
           isAnonymous: false,
           displayName: "User 1",
           lastLoginAt: serverTimestamp(),
-          endpointCount: 0,
         })
       );
     });
@@ -130,22 +160,94 @@ describe("Firestore Security Rules", () => {
     });
 
     it("Owner can update their own document (e.g., lastLoginAt)", async () => {
-      // Create the document first
-      const db = globalThis.authedFirestore({ uid: "updateUser" });
-      await setDoc(doc(db, "users", "updateUser"), {
-        email: "update@example.com",
-        createdAt: serverTimestamp(),
-        isAnonymous: false,
-        lastLoginAt: serverTimestamp(),
-        endpointCount: 0,
+      await globalThis.seedDocument("users/updateUser", {
+        ...registeredUser(),
+        ...serverManagedFields(),
       });
 
-      // Now update it
+      const db = globalThis.authedFirestore({ uid: "updateUser" });
       await assertSucceeds(
         updateDoc(doc(db, "users", "updateUser"), {
           lastLoginAt: serverTimestamp(),
           displayName: "Updated Name",
         })
+      );
+    });
+
+    it.each(Object.entries(serverManagedFields()))(
+      "Owner cannot set %s when creating their document",
+      async (field, value) => {
+        const db = globalThis.authedFirestore({ uid: "fieldCreator" });
+        await assertFails(
+          setDoc(doc(db, "users", "fieldCreator"), {
+            ...registeredUser(),
+            [field]: value,
+          })
+        );
+      }
+    );
+
+    it.each(Object.entries(serverManagedFields()))(
+      "Owner cannot add %s to their document",
+      async (field, value) => {
+        await globalThis.seedDocument("users/fieldAdder", registeredUser());
+
+        const db = globalThis.authedFirestore({ uid: "fieldAdder" });
+        await assertFails(
+          updateDoc(doc(db, "users", "fieldAdder"), { [field]: value })
+        );
+      }
+    );
+
+    it.each([
+      ["endpointCount", { endpointCount: 0 }],
+      ["quotas.usedExecutionsToday", { "quotas.usedExecutionsToday": 0 }],
+      ["seeded", { seeded: false }],
+    ])("Owner cannot reset %s", async (_field, change) => {
+      await globalThis.seedDocument("users/resetter", {
+        ...registeredUser(),
+        ...serverManagedFields(),
+      });
+
+      const db = globalThis.authedFirestore({ uid: "resetter" });
+      await assertFails(updateDoc(doc(db, "users", "resetter"), change));
+    });
+
+    it("Guest cannot create a document that claims a registered account", async () => {
+      const db = globalThis.anonymousFirestore("guestClaimer");
+      await assertFails(
+        setDoc(doc(db, "users", "guestClaimer"), registeredUser())
+      );
+      await assertSucceeds(
+        setDoc(doc(db, "users", "guestClaimer"), {
+          ...registeredUser(),
+          isAnonymous: true,
+        })
+      );
+    });
+
+    it("Guest cannot change their document to a registered account", async () => {
+      await globalThis.seedDocument("users/guestUpgrader", {
+        ...registeredUser(),
+        isAnonymous: true,
+      });
+
+      const db = globalThis.anonymousFirestore("guestUpgrader");
+      await assertFails(
+        updateDoc(doc(db, "users", "guestUpgrader"), { isAnonymous: false })
+      );
+    });
+
+    it("Upgraded account can mark its own document as registered", async () => {
+      await globalThis.seedDocument("users/upgraded", {
+        ...registeredUser(),
+        ...serverManagedFields(),
+        isAnonymous: true,
+      });
+
+      const db = globalThis.authedFirestore({ uid: "upgraded" });
+      await assertSucceeds(
+        updateDoc(doc(db, "users", "upgraded"), { isAnonymous: false })
       );
     });
 
@@ -169,9 +271,7 @@ describe("Firestore Security Rules", () => {
   // ── Endpoints collection ────────────────────────────────────────────
   describe("Endpoints collection", () => {
     it("Owner can read their own endpoint", async () => {
-      // Create an endpoint first
-      const adminDb = globalThis.authedFirestore({ uid: "epOwner" });
-      await setDoc(doc(adminDb, "endpoints", "myEndpoint"), {
+      await globalThis.seedDocument("endpoints/myEndpoint", {
         name: "My Webhook",
         userId: "epOwner",
         script: "return { status: 200 };",
@@ -184,13 +284,12 @@ describe("Firestore Security Rules", () => {
         updatedAt: serverTimestamp(),
       });
 
-      await assertSucceeds(getDoc(doc(adminDb, "endpoints", "myEndpoint")));
+      const db = globalThis.authedFirestore({ uid: "epOwner" });
+      await assertSucceeds(getDoc(doc(db, "endpoints", "myEndpoint")));
     });
 
     it("User cannot read another user's endpoint", async () => {
-      // Create endpoint as epOwner
-      const ownerDb = globalThis.authedFirestore({ uid: "epOwner2" });
-      await setDoc(doc(ownerDb, "endpoints", "otherEndpoint"), {
+      await globalThis.seedDocument("endpoints/otherEndpoint", {
         name: "Other Webhook",
         userId: "epOwner2",
         script: "",
@@ -208,63 +307,23 @@ describe("Firestore Security Rules", () => {
       await assertFails(getDoc(doc(otherDb, "endpoints", "otherEndpoint")));
     });
 
-    it("Owner can create an endpoint with valid data", async () => {
+    it("Owner cannot create an endpoint from the client", async () => {
       const db = globalThis.authedFirestore({ uid: "creator" });
-      await assertSucceeds(
-        setDoc(doc(db, "endpoints", "newEndpoint"), {
-          name: "Payment Webhooks",
-          userId: "creator",
-          script: "return { status: 200 };",
-          isActive: true,
-          defaultStatusCode: 200,
-          defaultContentType: "application/json",
-          defaultBody: '{"ok": true}',
-          totalExecutions: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
+      await assertFails(
+        setDoc(doc(db, "endpoints", "newEndpoint"), endpointOwnedBy("creator"))
       );
     });
 
-    it("Create fails with empty name", async () => {
-      const db = globalThis.authedFirestore({ uid: "creator2" });
+    it("Guest cannot create an endpoint from the client", async () => {
+      const db = globalThis.anonymousFirestore("guestCreator");
       await assertFails(
-        setDoc(doc(db, "endpoints", "emptyName"), {
-          name: "",
-          userId: "creator2",
-          script: "",
-          createdAt: serverTimestamp(),
-        })
-      );
-    });
-
-    it("Create fails with name over 100 characters", async () => {
-      const db = globalThis.authedFirestore({ uid: "creator3" });
-      await assertFails(
-        setDoc(doc(db, "endpoints", "longName"), {
-          name: "A".repeat(101),
-          userId: "creator3",
-          script: "",
-          createdAt: serverTimestamp(),
-        })
-      );
-    });
-
-    it("User cannot create endpoint with another user's userId", async () => {
-      const db = globalThis.authedFirestore({ uid: "impersonator" });
-      await assertFails(
-        setDoc(doc(db, "endpoints", "stolen"), {
-          name: "Stolen Endpoint",
-          userId: "victim",
-          script: "",
-          createdAt: serverTimestamp(),
-        })
+        setDoc(doc(db, "endpoints", "guestEndpoint"), endpointOwnedBy("guestCreator"))
       );
     });
 
     it("Owner can update their endpoint (e.g., script)", async () => {
       const db = globalThis.authedFirestore({ uid: "updater" });
-      await setDoc(doc(db, "endpoints", "updatable"), {
+      await globalThis.seedDocument("endpoints/updatable", {
         name: "Updatable",
         userId: "updater",
         script: "old script",
@@ -287,7 +346,7 @@ describe("Firestore Security Rules", () => {
 
     it("Owner cannot change userId on update", async () => {
       const db = globalThis.authedFirestore({ uid: "ownerChanger" });
-      await setDoc(doc(db, "endpoints", "noOwnerChange"), {
+      await globalThis.seedDocument("endpoints/noOwnerChange", {
         name: "Test",
         userId: "ownerChanger",
         script: "",
@@ -308,7 +367,7 @@ describe("Firestore Security Rules", () => {
 
     it("Owner cannot change createdAt on update", async () => {
       const db = globalThis.authedFirestore({ uid: "dateChanger" });
-      await setDoc(doc(db, "endpoints", "noDateChange"), {
+      await globalThis.seedDocument("endpoints/noDateChange", {
         name: "Test",
         userId: "dateChanger",
         script: "",
@@ -329,7 +388,7 @@ describe("Firestore Security Rules", () => {
 
     it("Owner can delete their endpoint", async () => {
       const db = globalThis.authedFirestore({ uid: "deleter" });
-      await setDoc(doc(db, "endpoints", "deletable"), {
+      await globalThis.seedDocument("endpoints/deletable", {
         name: "Deletable",
         userId: "deleter",
         script: "",
@@ -345,8 +404,7 @@ describe("Firestore Security Rules", () => {
     });
 
     it("User cannot delete another user's endpoint", async () => {
-      const ownerDb = globalThis.authedFirestore({ uid: "realOwner" });
-      await setDoc(doc(ownerDb, "endpoints", "protectedEp"), {
+      await globalThis.seedDocument("endpoints/protectedEp", {
         name: "Protected",
         userId: "realOwner",
         script: "",
@@ -367,7 +425,7 @@ describe("Firestore Security Rules", () => {
   describe("Endpoint update field restriction", () => {
     it("Owner cannot inject arbitrary fields via update (doc bloat prevention)", async () => {
       const db = globalThis.authedFirestore({ uid: "injector" });
-      await setDoc(doc(db, "endpoints", "injectTarget"), {
+      await globalThis.seedDocument("endpoints/injectTarget", {
         name: "Test",
         userId: "injector",
         script: "",
@@ -384,63 +442,6 @@ describe("Firestore Security Rules", () => {
       await assertFails(
         updateDoc(doc(db, "endpoints", "injectTarget"), {
           evilPayload: "A".repeat(10000),
-        })
-      );
-    });
-  });
-
-  // ── Anonymous user quotas ───────────────────────────────────────────
-  describe("Anonymous user endpoint quotas", () => {
-    it("Anonymous user can create endpoint when under quota", async () => {
-      const anonDb = globalThis.anonymousFirestore("anonUser1");
-
-      // Create user doc with low endpointCount
-      const ownerDb = globalThis.authedFirestore({ uid: "anonUser1" });
-      await setDoc(doc(ownerDb, "users", "anonUser1"), {
-        email: "guest@guest.local",
-        createdAt: serverTimestamp(),
-        isAnonymous: true,
-        endpointCount: 1,
-      });
-
-      await assertSucceeds(
-        setDoc(doc(anonDb, "endpoints", "anonEp1"), {
-          name: "Anonymous Endpoint",
-          userId: "anonUser1",
-          script: "",
-          isActive: true,
-          defaultStatusCode: 200,
-          defaultContentType: "application/json",
-          defaultBody: '{"ok": true}',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
-    });
-
-    it("Anonymous user is blocked from creating endpoint when at quota (10)", async () => {
-      const anonDb = globalThis.anonymousFirestore("anonUser2");
-
-      // Create user doc at quota limit
-      const ownerDb = globalThis.authedFirestore({ uid: "anonUser2" });
-      await setDoc(doc(ownerDb, "users", "anonUser2"), {
-        email: "guest@guest.local",
-        createdAt: serverTimestamp(),
-        isAnonymous: true,
-        endpointCount: 10,
-      });
-
-      await assertFails(
-        setDoc(doc(anonDb, "endpoints", "anonEpBlocked"), {
-          name: "Blocked Endpoint",
-          userId: "anonUser2",
-          script: "",
-          isActive: true,
-          defaultStatusCode: 200,
-          defaultContentType: "application/json",
-          defaultBody: '{"ok": true}',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
         })
       );
     });

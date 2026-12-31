@@ -1,10 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
-import { Endpoint } from '@/lib/api';
+import { api, type Endpoint } from '@/lib/api';
 import {
   getEndpoints,
-  createEndpoint as createEndpointFn,
-  deleteEndpoint as deleteEndpointFn,
   updateEndpoint as updateEndpointFn,
 } from '@/lib/firestore';
 import { getWebhookUrl } from '@/lib/url';
@@ -41,7 +39,7 @@ export function useEndpoints(userId: string | undefined) {
   const createEndpoint = useCallback(
     async (name: string) => {
       if (!userId) throw new Error('No user');
-      const endpoint = await createEndpointFn(userId, name);
+      const { endpoint } = await api.createEndpoint(name);
       setEndpoints((prev) => [endpoint, ...prev]);
       return endpoint;
     },
@@ -49,9 +47,9 @@ export function useEndpoints(userId: string | undefined) {
   );
 
   const deleteEndpoint = useCallback(async (endpointId: string) => {
-    await deleteEndpointFn(endpointId, userId);
+    await api.deleteEndpoint(endpointId);
     setEndpoints((prev) => prev.filter((e) => e.id !== endpointId));
-  }, [userId]);
+  }, []);
 
   const toggleActive = useCallback(
     async (endpointId: string) => {

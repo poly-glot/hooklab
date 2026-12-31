@@ -1,63 +1,67 @@
-/**
- * Tests for server-side endpoint quota enforcement.
- *
- * Imports the real checkEndpointQuota function — no logic duplication.
- */
-
 import { assertEquals } from "@std/assert";
+import { app } from "../../main.ts";
+import { withFakeBackend } from "../../testing/fake-backend.ts";
 import { checkEndpointQuota } from "../../utils/quota.ts";
 
-// ── Guest user tests ──────────────────────────────────────────────────
+const quotaCases: [string, number, boolean, boolean, number][] = [
+  ["guest under the limit", 9, true, true, 10],
+  ["guest at the limit", 10, true, false, 10],
+  ["guest over the limit", 11, true, false, 10],
+  ["registered user under the limit", 49, false, true, 50],
+  ["registered user at the limit", 50, false, false, 50],
+];
 
-Deno.test("guest at 6 (seeded) can still create — under 10 limit", () => {
-  const result = checkEndpointQuota(6, 10, true);
-  assertEquals(result.allowed, true);
-  assertEquals(result.maxEndpoints, 10);
+for (const [label, current, isAnonymous, allowed, maxEndpoints] of quotaCases) {
+  Deno.test(`checkEndpointQuota: ${label}`, () => {
+    assertEquals(checkEndpointQuota(current, isAnonymous), {
+      allowed,
+      maxEndpoints,
+    });
+  });
+}
+
+function endpointsOwnedBy(userId: string, count: number) {
+  return Object.fromEntries(
+    Array.from(
+      { length: count },
+      (_, index) => [`endpoints/${userId}-${index}`, { userId }],
+    ),
+  );
+}
+
+function createEndpoint(userId: string, provider: string): Promise<Response> {
+  const claims = btoa(JSON.stringify({
+    sub: userId,
+    firebase: { sign_in_provider: provider },
+  }));
+
+  return Promise.resolve(app.request("/api/endpoints", {
+    method: "POST",
+    headers: { Authorization: `Bearer header.${claims}.signature` },
+    body: JSON.stringify({ name: "Another" }),
+  }));
+}
+
+Deno.test("a guest's limit counts real endpoints, not the numbers on their document", async () => {
+  await withFakeBackend({
+    "users/guest": { endpointCount: 0, quotas: { maxEndpoints: 999 } },
+    ...endpointsOwnedBy("guest", 10),
+  }, async () => {
+    const response = await createEndpoint("guest", "anonymous");
+
+    assertEquals(response.status, 429);
+    await response.body?.cancel();
+  });
 });
 
-Deno.test("guest at 10 is BLOCKED — at limit", () => {
-  const result = checkEndpointQuota(10, 10, true);
-  assertEquals(result.allowed, false);
-});
+Deno.test("an upgraded account gets the registered limit", async () => {
+  await withFakeBackend({
+    "users/upgraded": { endpointCount: 10, quotas: { maxEndpoints: 10 } },
+    ...endpointsOwnedBy("upgraded", 10),
+  }, async () => {
+    const response = await createEndpoint("upgraded", "password");
 
-Deno.test("guest at 11 is BLOCKED — over limit", () => {
-  const result = checkEndpointQuota(11, 10, true);
-  assertEquals(result.allowed, false);
-});
-
-Deno.test("guest defaults to 10 when maxEndpoints is undefined", () => {
-  const result = checkEndpointQuota(9, undefined, true);
-  assertEquals(result.maxEndpoints, 10);
-  assertEquals(result.allowed, true);
-});
-
-Deno.test("guest defaults to 10 when endpointCount is undefined", () => {
-  const result = checkEndpointQuota(undefined, undefined, true);
-  assertEquals(result.maxEndpoints, 10);
-  assertEquals(result.allowed, true); // 0 < 10
-});
-
-// ── Registered user tests ─────────────────────────────────────────────
-
-Deno.test("registered user at 49 can still create — under 50 limit", () => {
-  const result = checkEndpointQuota(49, 50, false);
-  assertEquals(result.allowed, true);
-});
-
-Deno.test("registered user at 50 is BLOCKED — at limit", () => {
-  const result = checkEndpointQuota(50, 50, false);
-  assertEquals(result.allowed, false);
-});
-
-Deno.test("registered user defaults to 50 when no quotas field", () => {
-  const result = checkEndpointQuota(0, undefined, false);
-  assertEquals(result.maxEndpoints, 50);
-  assertEquals(result.allowed, true);
-});
-
-// ── Attack scenario ───────────────────────────────────────────────────
-
-Deno.test("attacker spam: 100 endpoints blocked at quota", () => {
-  const result = checkEndpointQuota(100, 10, true);
-  assertEquals(result.allowed, false, "should be blocked way over quota");
+    assertEquals(response.status, 201);
+    await response.body?.cancel();
+  });
 });

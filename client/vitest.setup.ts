@@ -71,6 +71,16 @@ globalThis.anonymousFirestore = (uid: string) => {
     .firestore();
 };
 
+globalThis.seedDocument = async (path: string, data: Record<string, unknown>) => {
+  if (!testEnv) {
+    throw new Error("Test environment not initialized");
+  }
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(path).set(data);
+  });
+};
+
 beforeEach(() => {
   // Nothing special for now — DOM setup handled by jsdom env in vitest
 });

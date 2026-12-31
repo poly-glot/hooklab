@@ -16,7 +16,7 @@ Full lifecycle management of webhook endpoints including creation, listing, upda
 ## Components Involved
 - `client/src/pages/dashboard/DashboardPage.tsx` -- Endpoint list, create dialog, delete dialog
 - `client/src/components/webhook/WebhookCard.tsx` -- Endpoint card with name, URL, status, stats, options menu
-- `client/src/lib/firestore.ts` -- getEndpoints, getEndpoint, createEndpoint, updateEndpoint, deleteEndpoint
+- `client/src/lib/firestore.ts` -- getEndpoints, getEndpoint, updateEndpoint
 - `client/src/lib/api.ts` -- ApiClient methods (legacy Deno server interface)
 - `server/routes/endpoints.ts` -- REST API for CRUD operations (legacy Deno server)
 - `server/services/store.ts` -- In-memory store with endpoint operations
@@ -60,11 +60,10 @@ interface Endpoint {
 ### Firestore Direct (current implementation)
 - `getEndpoints(userId)` -- Query endpoints where `userId == uid`, ordered by `createdAt desc`
 - `getEndpoint(endpointId)` -- Direct document read
-- `createEndpoint(userId, name)` -- Add new document with default script
 - `updateEndpoint(endpointId, data)` -- Partial update of name, script, default response fields
-- `deleteEndpoint(endpointId)` -- Delete document
 
-### Legacy Deno Server API
+### Deno Server API
+The web app uses the `POST` and `DELETE` routes on `/api/endpoints`, so that the server can apply the endpoint limit and remove the request logs.
 - `GET /api/endpoints` -- List user's endpoints (auth required)
 - `POST /api/endpoints` -- Create endpoint (name required, script optional)
 - `GET /api/endpoints/:id` -- Get endpoint details (ownership verified)
@@ -82,11 +81,11 @@ interface Endpoint {
 
 ## Business Rules
 - Endpoint name is required and trimmed of whitespace
-- Endpoint name maximum length is 100 characters (enforced in Firestore rules)
-- Guest users are limited to 3 endpoints (enforced in Firestore rules via endpointCount check)
+- Endpoint name maximum length is 100 characters (enforced by the server on creation and by Firestore rules on update)
+- Guests are limited to 10 endpoints and registered users to 50. The server counts the endpoints a user owns before it creates one, and Firestore rules refuse creation from the client
 - Endpoint ownership cannot be transferred (userId is immutable after creation, enforced in Firestore rules)
 - createdAt is immutable (enforced in Firestore rules)
-- Deleting an endpoint cascades to delete all associated executions (Cloud Function trigger)
+- Deleting an endpoint cascades to delete all associated executions (on the server)
 - New endpoints get a default script template with request object documentation
 - Each endpoint's webhook URL follows the pattern: `{origin}/w/{endpointId}`
 - Request logs are capped at 100 per endpoint (in-memory store limit)
@@ -97,7 +96,7 @@ interface Endpoint {
 - Cloud Functions (for counter maintenance and cascade deletes)
 
 ## Current Status
-**Implemented** -- Full CRUD is functional via Firestore. The client creates/reads/updates/deletes endpoints directly through Firestore SDK. Cloud Function triggers maintain the endpoint count on user documents and handle cascade deletes of executions.
+**Implemented** -- The client reads and updates endpoints through the Firestore SDK, and creates and deletes them through the server API.
 
 ## Technical Notes
 - The webhook URL displayed in the UI uses `window.location.origin` so it adapts to the current deployment environment (localhost, staging, production).

@@ -79,16 +79,14 @@ interface Stats {
 ## Firestore Module (`firestore.ts`)
 
 ### User Operations
-- `createUserDocument(uid, email, isAnonymous)` -- Creates/merges user doc with quotas
+- `createUserDocument(uid, email, isAnonymous)` -- Creates or merges the profile fields; the server owns the rest
 - `getUserDocument(uid)` -- Returns User or null
-- `updateLastLogin(uid)` -- Updates lastLoginAt timestamp
+- `updateLastLogin(uid, isAnonymous)` -- Updates `lastLoginAt` and the account tier
 
 ### Endpoint Operations
 - `getEndpoints(userId)` -- Query by userId, ordered by createdAt desc
 - `getEndpoint(endpointId)` -- Direct document read
-- `createEndpoint(userId, name)` -- Creates with default script and settings
 - `updateEndpoint(endpointId, data)` -- Partial update
-- `deleteEndpoint(endpointId)` -- Direct delete
 
 ### Execution Operations
 - `getExecutions(endpointId)` -- Query by endpointId, limited to 100, ordered by timestamp desc

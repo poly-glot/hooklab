@@ -116,7 +116,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           );
           appUser = await getUserDocument(fbUser.uid);
         } else {
-          await updateLastLogin(fbUser.uid).catch(() => {
+          await updateLastLogin(fbUser.uid, fbUser.isAnonymous).catch(() => {
             // Ignore - may fail if user doc doesn't have all fields yet
           });
         }
@@ -185,7 +185,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     const credential = EmailAuthProvider.credential(email, password);
     await linkWithCredential(auth.currentUser, credential);
-    // Upgrade the user document: update email, isAnonymous, displayName, quotas
     await upgradeUserDocument(auth.currentUser.uid, email);
   };
 

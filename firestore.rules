@@ -34,6 +34,11 @@ service cloud.firestore {
              request.resource.data[field].size() > 0;
     }
 
+    function claimsOwnAccountTier() {
+      return !isAnonymous() ||
+             request.resource.data.get('isAnonymous', true) == true;
+    }
+
     // Prevent field injection — ensure only allowed fields are present
     function onlyAllowedFields(allowed) {
       return request.resource.data.keys().hasOnly(allowed);
@@ -47,40 +52,27 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
                        onlyAllowedFields([
                          'email', 'isAnonymous', 'displayName',
-                         'createdAt', 'lastLoginAt', 'endpointCount',
-                         'quotas', 'seeded'
+                         'createdAt', 'lastLoginAt'
                        ]) &&
                        request.resource.data.keys().hasAll([
                          'email', 'createdAt', 'isAnonymous'
                        ]) &&
                        request.resource.data.email is string &&
                        request.resource.data.isAnonymous is bool &&
+                       claimsOwnAccountTier() &&
                        request.resource.data.createdAt is timestamp;
 
-      // Prevent tampering with immutable fields; block privilege escalation
       allow update: if isOwner(userId) &&
+                       !request.resource.data.diff(resource.data)
+                         .affectedKeys().hasAny([
+                           'createdAt', 'endpointCount', 'quotas', 'seeded'
+                         ]) &&
                        onlyAllowedFields([
                          'email', 'isAnonymous', 'displayName',
                          'createdAt', 'lastLoginAt', 'endpointCount',
                          'quotas', 'seeded'
                        ]) &&
-                       // createdAt is immutable
-                       !request.resource.data.diff(resource.data)
-                         .affectedKeys().hasAny(['createdAt']) &&
-                       // Cannot self-promote: quotas.maxEndpoints and
-                       // quotas.maxExecutionsPerDay are server-managed.
-                       // Allow setting quotas on a doc that doesn't have them yet
-                       // (race: seed created doc before client set profile fields).
-                       (
-                         !('quotas' in request.resource.data) ||
-                         !('quotas' in resource.data) ||
-                         (
-                           request.resource.data.quotas.maxEndpoints ==
-                             resource.data.quotas.maxEndpoints &&
-                           request.resource.data.quotas.maxExecutionsPerDay ==
-                             resource.data.quotas.maxExecutionsPerDay
-                         )
-                       );
+                       claimsOwnAccountTier();
 
       allow delete: if false; // Users cannot delete their own account doc
 
@@ -110,31 +102,11 @@ service cloud.firestore {
     }
 
     // ── Endpoints collection ────────────────────────────────────────────
-    // Owners can CRUD their own endpoints. Strict validation on create/update.
     match /endpoints/{endpointId} {
       allow read: if isAuthenticated() &&
                      isOwner(resource.data.userId);
 
-      allow create: if isAuthenticated() &&
-                       isOwner(request.resource.data.userId) &&
-                       onlyAllowedFields([
-                         'name', 'userId', 'script', 'isActive',
-                         'defaultStatusCode', 'defaultContentType',
-                         'defaultBody', 'totalExecutions',
-                         'createdAt', 'updatedAt'
-                       ]) &&
-                       hasValidString('name') &&
-                       request.resource.data.name.size() <= 100 &&
-                       // Script size limit (64 KB)
-                       (!('script' in request.resource.data) ||
-                        request.resource.data.script.size() <= 65536) &&
-                       request.resource.data.createdAt is timestamp &&
-                       // Guest users limited to 10 endpoints (6 pre-seeded
-                       // demo endpoints + 4 user-created headroom)
-                       (!isAnonymous() ||
-                        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
-                        get(/databases/$(database)/documents/users/$(request.auth.uid))
-                          .data.get('endpointCount', 0) < 10);
+      allow create: if false;
 
       allow update: if isOwner(resource.data.userId) &&
                        // Prevent arbitrary field injection / doc bloat

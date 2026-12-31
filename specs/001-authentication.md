@@ -39,13 +39,8 @@ Multi-method authentication system supporting Google OAuth, anonymous (guest) si
   displayName: string,          // "Guest" for anonymous, email prefix for others
   createdAt: Timestamp,         // Server timestamp
   lastLoginAt: Timestamp,       // Updated on each sign-in
-  endpointCount: number,        // Maintained by Cloud Function triggers
-  seeded: boolean,              // True after guest demo data has been seeded
-  quotas: {
-    maxEndpoints: number,       // 3 for anonymous, 50 for registered
-    maxExecutionsPerDay: number, // 100 for anonymous, 10000 for registered
-    usedExecutionsToday: number  // Reset daily by scheduled function
-  }
+  endpointCount: number,        // Written by the server only
+  seeded: boolean               // Written by the server only; true after demo data is seeded
 }
 ```
 

@@ -200,6 +200,8 @@ export const REPORT_QUOTAS = {
   registered: { maxQueriesPerDay: 50, maxBytesPerDay: 5 * 1024 * 1024 * 1024 },
 } as const;
 
+export const MAX_ENDPOINTS = { guest: 10, registered: 50 } as const;
+
 /** Min spacing between report queries per user (denial-of-wallet floor). */
 export const REPORT_RATE_LIMIT_MS = 2000;
 

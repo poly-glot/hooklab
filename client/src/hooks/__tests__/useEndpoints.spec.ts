@@ -8,9 +8,14 @@ const mockDeleteEndpointFn = vi.fn();
 
 vi.mock("@/lib/firestore", () => ({
   getEndpoints: (...args: unknown[]) => mockGetEndpoints(...args),
-  createEndpoint: (...args: unknown[]) => mockCreateEndpoint(...args),
   updateEndpoint: (...args: unknown[]) => mockUpdateEndpointFn(...args),
-  deleteEndpoint: (...args: unknown[]) => mockDeleteEndpointFn(...args),
+}));
+
+vi.mock("@/lib/api", () => ({
+  api: {
+    createEndpoint: (...args: unknown[]) => mockCreateEndpoint(...args),
+    deleteEndpoint: (...args: unknown[]) => mockDeleteEndpointFn(...args),
+  },
 }));
 
 vi.mock("@/lib/url", () => ({
@@ -67,7 +72,7 @@ describe("useEndpoints", () => {
 
   it("createEndpoint adds to list", async () => {
     const newEp = makeEndpoint({ id: "ep-new", name: "New" });
-    mockCreateEndpoint.mockResolvedValue(newEp);
+    mockCreateEndpoint.mockResolvedValue({ endpoint: newEp });
 
     const { result } = renderHook(() => useEndpoints("u1"));
 
@@ -79,7 +84,7 @@ describe("useEndpoints", () => {
       await result.current.createEndpoint("New");
     });
 
-    expect(mockCreateEndpoint).toHaveBeenCalledWith("u1", "New");
+    expect(mockCreateEndpoint).toHaveBeenCalledWith("New");
     expect(result.current.endpoints).toHaveLength(4);
     // New endpoint should be first (prepended)
     expect(result.current.endpoints[0].id).toBe("ep-new");
@@ -96,7 +101,7 @@ describe("useEndpoints", () => {
       await result.current.deleteEndpoint("ep-2");
     });
 
-    expect(mockDeleteEndpointFn).toHaveBeenCalledWith("ep-2", "u1");
+    expect(mockDeleteEndpointFn).toHaveBeenCalledWith("ep-2");
     expect(result.current.endpoints).toHaveLength(2);
     expect(result.current.endpoints.find((e) => e.id === "ep-2")).toBeUndefined();
   });

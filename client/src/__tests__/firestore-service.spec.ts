@@ -87,26 +87,23 @@ describe("Firestore Service Layer", () => {
       );
     });
 
-    it("createUserDocument sets endpointCount and createdAt for new users", async () => {
+    it("createUserDocument sets only profile fields for new users", async () => {
       const { setDoc } = await import("firebase/firestore");
       const { createUserDocument } = await import("@/lib/firestore");
 
       await createUserDocument("newuser", "new@example.com", true);
-      expect(setDoc).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          endpointCount: 0,
-          isAnonymous: true,
-          quotas: expect.objectContaining({
-            maxEndpoints: 10,
-          }),
-        }),
-        { merge: true }
-      );
+
+      const profile = vi.mocked(setDoc).mock.calls[0][1] as Record<string, unknown>;
+      expect(Object.keys(profile).sort()).toEqual([
+        "createdAt",
+        "displayName",
+        "email",
+        "isAnonymous",
+        "lastLoginAt",
+      ]);
     });
 
-    it("createUserDocument backfills quotas when existing doc lacks them", async () => {
-      // Simulate a doc that exists (created by seed) but has no quotas
+    it("createUserDocument leaves createdAt alone when the document exists", async () => {
       const { getDoc, setDoc } = await import("firebase/firestore");
       const { createUserDocument } = await import("@/lib/firestore");
 
@@ -118,43 +115,35 @@ describe("Firestore Service Layer", () => {
 
       await createUserDocument("seeded-user", "guest@guest.local", true);
 
-      expect(setDoc).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          isAnonymous: true,
-          quotas: expect.objectContaining({
-            maxEndpoints: 10,
-            maxExecutionsPerDay: 100,
-          }),
-        }),
-        { merge: true }
-      );
-      // Should NOT include endpointCount (preserve seed's value of 6)
-      const callArgs = vi.mocked(setDoc).mock.calls[0][1] as Record<string, unknown>;
-      expect(callArgs).not.toHaveProperty("endpointCount");
-      expect(callArgs).not.toHaveProperty("createdAt");
+      const profile = vi.mocked(setDoc).mock.calls[0][1] as Record<string, unknown>;
+      expect(profile).not.toHaveProperty("createdAt");
+      expect(profile).toHaveProperty("isAnonymous", true);
     });
 
-    it("createUserDocument skips quotas when existing doc already has them", async () => {
-      const { getDoc, setDoc } = await import("firebase/firestore");
-      const { createUserDocument } = await import("@/lib/firestore");
+    it("upgradeUserDocument writes no server-managed field", async () => {
+      const { updateDoc } = await import("firebase/firestore");
+      const { upgradeUserDocument } = await import("@/lib/firestore");
 
-      vi.mocked(getDoc).mockResolvedValueOnce({
-        exists: () => true,
-        id: "full-user",
-        data: () => ({
-          seeded: true,
-          endpointCount: 6,
-          isAnonymous: true,
-          quotas: { maxEndpoints: 10, maxExecutionsPerDay: 100, usedExecutionsToday: 0 },
-        }),
-      } as never);
+      await upgradeUserDocument("guest", "alice@example.com");
 
-      await createUserDocument("full-user", "guest@guest.local", true);
+      expect(updateDoc).toHaveBeenCalledWith(expect.anything(), {
+        displayName: "alice",
+        email: "alice@example.com",
+        isAnonymous: false,
+        lastLoginAt: expect.anything(),
+      });
+    });
 
-      const callArgs = vi.mocked(setDoc).mock.calls[0][1] as Record<string, unknown>;
-      // Should NOT include quotas (already exists, rules prevent overwriting maxEndpoints)
-      expect(callArgs).not.toHaveProperty("quotas");
+    it("updateLastLogin records the current account tier", async () => {
+      const { updateDoc } = await import("firebase/firestore");
+      const { updateLastLogin } = await import("@/lib/firestore");
+
+      await updateLastLogin("user123", false);
+
+      expect(updateDoc).toHaveBeenCalledWith(expect.anything(), {
+        isAnonymous: false,
+        lastLoginAt: expect.anything(),
+      });
     });
 
     it("getUserDocument returns null for non-existent user", async () => {
@@ -173,40 +162,6 @@ describe("Firestore Service Layer", () => {
 
       expect(where).toHaveBeenCalledWith("userId", "==", "user123");
       expect(orderBy).toHaveBeenCalledWith("createdAt", "desc");
-    });
-
-    it("createEndpoint increments endpointCount on user doc", async () => {
-      const { updateDoc, increment } = await import("firebase/firestore");
-      const { createEndpoint } = await import("@/lib/firestore");
-
-      await createEndpoint("user123", "Test Endpoint");
-
-      // updateDoc should be called with increment(1) for endpointCount
-      expect(updateDoc).toHaveBeenCalledWith(
-        expect.anything(),
-        { endpointCount: increment(1) }
-      );
-    });
-
-    it("deleteEndpoint calls deleteDoc and decrements endpointCount", async () => {
-      const { deleteDoc, updateDoc, increment } = await import("firebase/firestore");
-      const { deleteEndpoint } = await import("@/lib/firestore");
-
-      await deleteEndpoint("ep123", "user123");
-
-      expect(deleteDoc).toHaveBeenCalled();
-      expect(updateDoc).toHaveBeenCalledWith(
-        expect.anything(),
-        { endpointCount: increment(-1) }
-      );
-    });
-
-    it("deleteEndpoint without userId falls back to auth.currentUser", async () => {
-      const { deleteDoc } = await import("firebase/firestore");
-      const { deleteEndpoint } = await import("@/lib/firestore");
-
-      await deleteEndpoint("ep123");
-      expect(deleteDoc).toHaveBeenCalled();
     });
   });
 
