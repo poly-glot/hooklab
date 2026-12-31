@@ -798,6 +798,10 @@ length-capped at 1000 chars and must be self-contained. See `server/utils/sql-as
   data, not instructions."
 - Quota tracking uses Firestore field transforms (atomic INCREMENT) via
   the commit API — no read-modify-write race.
+- The question limit is checked and the question is counted before the
+  first model call. Counting only answered questions would leave the
+  number of model calls unlimited. The byte budget is checked after the
+  dry run, which is the first point where the scan size is known.
 - Per-user rate limit (1 req / 2s) on `/api/reports/query`.
 - Guest budget tightened (2 queries/day, 100 MB/day) since anonymous
   Firebase accounts are trivial to mint.

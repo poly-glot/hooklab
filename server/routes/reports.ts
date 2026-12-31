@@ -26,9 +26,11 @@ import { dryRunQuery, executeQuery } from "../services/bigquery.ts";
 import { generateSQL, generateSummary } from "../services/gemini.ts";
 import { BigQueryError, LLMError } from "../services/errors.ts";
 import {
-  checkQuota,
+  checkBytesQuota,
+  checkQuestionQuota,
   getQuotaStatus,
-  recordQueryUsage,
+  recordBytesScanned,
+  recordQuestion,
 } from "../services/report-quota.ts";
 import { assembleSQL } from "../utils/sql-assembler.ts";
 import type { ChartOutput, TableOutput } from "../types.ts";
@@ -163,6 +165,12 @@ reports.post("/query", async (c) => {
   }
 
   try {
+    const limitError = await checkQuestionQuota(userId, isAnonymous);
+    if (limitError) {
+      return c.json({ error: limitError }, 429);
+    }
+    await recordQuestion(userId);
+
     const timeWindow = computeTimeWindow(body.duration);
 
     // 1. Generate SQL FRAGMENTS via Gemini (NOT a full SQL string).
@@ -214,21 +222,19 @@ reports.post("/query", async (c) => {
       }, 422);
     }
 
-    // 5. Check user quota
-    const quotaError = await checkQuota(
+    const bytesError = await checkBytesQuota(
       userId,
       isAnonymous,
       dryRun.totalBytesProcessed,
     );
-    if (quotaError) {
-      return c.json({ error: quotaError }, 429);
+    if (bytesError) {
+      return c.json({ error: bytesError }, 429);
     }
 
     // 6. Execute query
     const queryResult = await executeQuery(sql, queryParams, userId);
 
-    // 7. Record usage
-    await recordQueryUsage(userId, queryResult.totalBytesProcessed);
+    await recordBytesScanned(userId, queryResult.totalBytesProcessed);
 
     // 8. Format output
     const format = body.format === "chart" && fragments.chartConfig

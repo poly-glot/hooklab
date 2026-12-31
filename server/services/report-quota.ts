@@ -54,17 +54,22 @@ export async function getQuotaStatus(
   };
 }
 
-/** Checks if a user can run another query (returns error string or null) */
-export async function checkQuota(
+export async function checkQuestionQuota(
+  userId: string,
+  isAnonymous: boolean,
+): Promise<string | null> {
+  const status = await getQuotaStatus(userId, isAnonymous);
+  if (status.queriesUsed < status.queriesLimit) return null;
+
+  return `Daily query limit reached (${status.queriesLimit}). Try again tomorrow.`;
+}
+
+export async function checkBytesQuota(
   userId: string,
   isAnonymous: boolean,
   estimatedBytes: number,
 ): Promise<string | null> {
   const status = await getQuotaStatus(userId, isAnonymous);
-
-  if (status.queriesUsed >= status.queriesLimit) {
-    return `Daily query limit reached (${status.queriesLimit}). Try again tomorrow.`;
-  }
 
   if (status.bytesUsed + estimatedBytes > status.bytesLimit) {
     const remaining = Math.max(0, status.bytesLimit - status.bytesUsed);
@@ -75,15 +80,24 @@ export async function checkQuota(
   return null;
 }
 
+export async function recordQuestion(userId: string): Promise<void> {
+  await incrementFields(
+    "report_quotas",
+    quotaDocId(userId),
+    { userId, date: todayKey() },
+    { queriesUsed: 1 },
+  );
+}
+
 /**
- * Atomically records a completed query against the user's quota.
+ * Atomically records the bytes a query scanned against the user's quota.
  *
  * Uses Firestore field transforms (commit API) so concurrent requests
  * never lose increments. The doc is upserted on first write of the day:
- * `userId` and `date` are set via the updateMask, while `queriesUsed`
- * and `bytesUsed` are atomic INCREMENT transforms in the same write.
+ * `userId` and `date` are set via the updateMask, while `bytesUsed` is an
+ * atomic INCREMENT transform in the same write.
  */
-export async function recordQueryUsage(
+export async function recordBytesScanned(
   userId: string,
   bytesProcessed: number,
 ): Promise<void> {
@@ -91,6 +105,6 @@ export async function recordQueryUsage(
     "report_quotas",
     quotaDocId(userId),
     { userId, date: todayKey() },
-    { queriesUsed: 1, bytesUsed: bytesProcessed },
+    { bytesUsed: bytesProcessed },
   );
 }
