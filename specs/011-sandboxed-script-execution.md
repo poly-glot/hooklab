@@ -13,8 +13,9 @@ A secure execution environment for user-defined JavaScript scripts using Deno Wo
 - As a developer, I want meaningful error messages when my script fails, so that I can debug issues.
 
 ## Components Involved
-- `server/services/script-runner.ts` -- Worker lifecycle management, outer 10s timeout
-- `server/workers/sandbox.worker.ts` -- Script analysis, wrapping, execution, output validation
+- `server/services/script-runner.ts` -- Worker lifecycle management, outer 10s timeout, output validation
+- `server/workers/sandbox.worker.ts` -- Script analysis, wrapping, execution
+- `server/utils/sanitizers.ts` -- Status and header rules, applied by the script runner
 
 ## Architecture
 
@@ -24,10 +25,12 @@ A secure execution environment for user-defined JavaScript scripts using Deno Wo
 
 ### Execution Pipeline
 ```
-User Script -> Pattern Analysis -> Wrapping in IIFE -> new Function() ->
-Promise.race (5s timeout) -> Response Validation -> Header Sanitization ->
-Response Size Check -> postMessage back to runner
+Worker:  Pattern Analysis -> Wrapping in IIFE -> new Function() ->
+         Promise.race (5s timer) -> postMessage back to runner
+Server:  Body Type and Size Check -> Status Clamp -> Header Sanitization
 ```
+
+The server treats the message from the Worker as untrusted. A script can reach the real `postMessage` and send a result of its own, so nothing the Worker says about its own output counts as a check.
 
 ## Security Measures
 
@@ -55,7 +58,7 @@ Response Size Check -> postMessage back to runner
 These identifiers are passed as `undefined` parameters to the IIFE:
 `Deno`, `fetch`, `XMLHttpRequest`, `WebSocket`, `Worker`, `SharedWorker`, `importScripts`, `eval`, `Function`, `globalThis`, `self`, `postMessage`, `close`, `addEventListener`, `removeEventListener`
 
-### Output Sanitization
+### Output Sanitization (on the server)
 - **Status code**: Clamped to integer in range [100, 599]
 - **Response body**: Max 1 MB (1,048,576 bytes)
 - **Script size**: Max 64 KB (65,536 bytes)

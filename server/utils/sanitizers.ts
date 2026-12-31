@@ -1,8 +1,7 @@
 /**
  * HTTP response sanitization utilities.
  *
- * Pure functions with no external dependencies — safe to import
- * from both the main server and the sandboxed worker (env: false).
+ * Pure functions with no external dependencies.
  */
 
 const SAFE_HEADER_NAME_PATTERN = /^[a-zA-Z0-9\-]+$/;

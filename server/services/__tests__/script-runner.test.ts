@@ -246,6 +246,73 @@ for (const [label, script, assertFn] of sanitizationCases) {
   });
 }
 
+function scriptPosting(message: string): string {
+  return `Function("return this")().postMessage(${message}); return {};`;
+}
+
+const forgedMessageCases: [string, string, (r: ScriptResult) => void][] = [
+  [
+    "status and headers are cleaned by the server",
+    `{ success: true, response: {
+      status: 99999,
+      headers: { "Set-Cookie": "a=1", "X-Ok": "yes" },
+      body: "forged",
+    } }`,
+    (r) => {
+      assertEquals(r, {
+        success: true,
+        response: { status: 599, headers: { "X-Ok": "yes" }, body: "forged" },
+      });
+    },
+  ],
+  [
+    "a body that is not a string fails the run",
+    `{ success: true, response: { status: 200, headers: {}, body: 42 } }`,
+    (r) => assertEquals(r.success, false),
+  ],
+  [
+    "a body over the size limit fails the run",
+    `{ success: true, response: { body: "x".repeat(1_048_577) } }`,
+    (r) => {
+      assertEquals(r.success, false);
+      assertEquals(r.error?.includes("too large"), true);
+    },
+  ],
+  [
+    "a missing response fails the run",
+    `{ success: true }`,
+    (r) => assertEquals(r.success, false),
+  ],
+  [
+    "a null message fails the run",
+    `null`,
+    (r) => assertEquals(r.success, false),
+  ],
+  [
+    "an error that is not a string is replaced",
+    `{ success: false, error: { nested: true } }`,
+    (r) => {
+      assertEquals(r.success, false);
+      assertEquals(typeof r.error, "string");
+    },
+  ],
+];
+
+for (const [label, message, assertFn] of forgedMessageCases) {
+  Deno.test(`runScript forged message: ${label}`, async () => {
+    assertFn(await runScript(scriptPosting(message), BASE_REQUEST));
+  });
+}
+
+Deno.test("runScript sanitization: a Headers object falls back to the default header", async () => {
+  const result = await runScript(
+    'return { status: 200, headers: new Headers({ "X-Ok": "yes" }), body: "ok" };',
+    BASE_REQUEST,
+  );
+
+  assertEquals(result.response?.headers, { "Content-Type": "application/json" });
+});
+
 // ── Request body truncation ─────────────────────────────────────────
 
 Deno.test("runScript: truncates oversized request body", async () => {

@@ -7,10 +7,48 @@
 
 import {
   MAX_REQUEST_BODY_SIZE,
+  MAX_RESPONSE_BODY_SIZE,
+  MAX_SCRIPT_ERROR_LENGTH,
   MAX_SCRIPT_LENGTH,
   SCRIPT_GLOBAL_TIMEOUT,
 } from "../config.ts";
 import type { ScriptRequest, ScriptResult } from "../types.ts";
+import { sanitizeHeaders, sanitizeStatusCode } from "../utils/sanitizers.ts";
+
+function failure(error: unknown): ScriptResult {
+  return {
+    success: false,
+    error: typeof error === "string"
+      ? error.slice(0, MAX_SCRIPT_ERROR_LENGTH)
+      : "Script execution error",
+  };
+}
+
+function readWorkerMessage(message: unknown): ScriptResult {
+  const { success, response, error } = Object(message);
+  if (success !== true) return failure(error);
+
+  const { status, headers, body } = Object(response);
+  if (typeof body !== "string") {
+    return failure("Script returned no readable response body");
+  }
+
+  const bodyBytes = new TextEncoder().encode(body).length;
+  if (bodyBytes > MAX_RESPONSE_BODY_SIZE) {
+    return failure(
+      `Response body too large (${bodyBytes} bytes, max ${MAX_RESPONSE_BODY_SIZE} bytes)`,
+    );
+  }
+
+  return {
+    success: true,
+    response: {
+      status: sanitizeStatusCode(status),
+      headers: sanitizeHeaders(headers),
+      body,
+    },
+  };
+}
 
 /**
  * Executes a user script in a sandboxed worker.
@@ -89,8 +127,8 @@ export async function runScript(
         },
       );
 
-      worker.onmessage = (event: MessageEvent<ScriptResult>) => {
-        safeResolve(event.data);
+      worker.onmessage = (event: MessageEvent<unknown>) => {
+        safeResolve(readWorkerMessage(event.data));
       };
 
       worker.onerror = (event: ErrorEvent) => {

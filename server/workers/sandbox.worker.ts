@@ -23,16 +23,10 @@
 
 // Hardcoded constants to avoid importing config.ts, which reads env vars
 // that are blocked by the worker's sandbox permissions (env: false).
-const MAX_RESPONSE_BODY_SIZE = 1_048_576;
 const MAX_SCRIPT_LENGTH = 65_536;
 const SCRIPT_WORKER_TIMEOUT = 5_000;
 
-import {
-  sanitizeHeaders,
-  sanitizeStatusCode,
-} from "./sandbox-utils.ts";
 import type {
-  ScriptRequest,
   ScriptResponse,
   WorkerMessage,
 } from "../types.ts";
@@ -135,29 +129,18 @@ self.onmessage = async (event: MessageEvent) => {
       ),
     ]);
 
-    // ── Step 4: Response Validation and Sanitization ────────────────
-    const rawBody = typeof result?.body === "string"
+    const body = typeof result?.body === "string"
       ? result.body
       : JSON.stringify(result ?? { ok: true });
 
-    // Enforce response body size limit (byte-based)
-    const bodyBytes = new TextEncoder().encode(rawBody).length;
-    if (bodyBytes > MAX_RESPONSE_BODY_SIZE) {
-      self.postMessage({
-        success: false,
-        error: `Response body too large (${bodyBytes} bytes, max ${MAX_RESPONSE_BODY_SIZE} bytes)`,
-      });
-      return;
-    }
-
-    // Sanitize headers and status code
-    const response = {
-      status: sanitizeStatusCode(result?.status),
-      headers: sanitizeHeaders(result?.headers),
-      body: rawBody,
-    };
-
-    self.postMessage({ success: true, response });
+    self.postMessage({
+      success: true,
+      response: JSON.parse(JSON.stringify({
+        status: result?.status,
+        headers: result?.headers,
+        body,
+      })),
+    });
   } catch (error: unknown) {
     // Sanitize error message to avoid leaking internal details
     const message = error instanceof Error
