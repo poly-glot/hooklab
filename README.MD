@@ -416,6 +416,7 @@ Every reply under `/w/` also carries `Content-Security-Policy: sandbox`, set aft
 - **CORS** applies to `/api/*`. Allowed origins come from `ALLOWED_ORIGINS`. The default is `http://localhost:5173` and `http://localhost:3000`.
 - **Token verification.** `/api/auth/me`, `/api/auth/seed`, `/api/endpoints/*` and `/api/reports/*` require a Firebase ID token. The server checks its RS256 signature against Google's certificates, then the expiry, issuer, audience and subject.
 - **Webhook receiver** (`/w/*`) is intentionally public -- it must accept requests from any external system. It is limited to 100 requests a minute per endpoint and 1 MiB per body.
+- **Body size.** Every request body, on `/api/*` and `/w/*`, is limited to 1 MiB. The server counts the bytes as they arrive and stops reading past the limit, so a request that does not declare its length cannot fill the memory.
 - **Internal routes** (`/api/internal/*`) need an OIDC token from the scheduler's service account. The server checks the signature, issuer, audience (`INTERNAL_OIDC_AUDIENCE`) and email (`INTERNAL_SCHEDULER_EMAIL`). If either variable is empty, every token is rejected. When `K_SERVICE` is not set (local development), the routes accept every request.
 - **Email link route** sends at most one link per address every 60 seconds.
 

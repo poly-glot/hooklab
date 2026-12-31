@@ -58,7 +58,8 @@ A public HTTP endpoint that accepts incoming webhook requests on any HTTP method
 - Webhook endpoints are public -- no authentication is required to send requests
 - All HTTP methods are accepted (GET, POST, PUT, DELETE, PATCH, OPTIONS, HEAD, etc.)
 - IP address is extracted from `x-forwarded-for` header (for proxied environments) or defaults to "unknown"
-- Request body read failure is silently handled (empty string used)
+- A body over 1 MiB is refused with 413. `bodyLimit` in `server/main.ts` counts the bytes as they arrive, because a streamed body has no declared length to check
+- A body that cannot be read to the end is an error, so the script does not run and nothing is logged
 - Script execution timeout is 10 seconds (outer limit)
 - If the endpoint does not exist, a 404 JSON error is returned
 - Request logs are stored even when script execution fails

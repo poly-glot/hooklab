@@ -5,6 +5,7 @@
  */
 
 import { Hono, type MiddlewareHandler } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import {
@@ -12,6 +13,7 @@ import {
   CORS_HEADERS,
   CORS_MAX_AGE,
   CORS_METHODS,
+  MAX_INCOMING_BODY_SIZE,
   PORT,
   SECURITY_HEADERS,
   WEBHOOK_SECURITY_HEADERS,
@@ -39,6 +41,14 @@ function overrideHeaders(headers: Record<string, string>): MiddlewareHandler {
 
 app.use("*", overrideHeaders(SECURITY_HEADERS));
 app.use("/w/*", overrideHeaders(WEBHOOK_SECURITY_HEADERS));
+
+app.use(
+  "*",
+  bodyLimit({
+    maxSize: MAX_INCOMING_BODY_SIZE,
+    onError: (c) => c.json({ error: "Request body too large" }, 413),
+  }),
+);
 
 // CORS configuration
 app.use(
