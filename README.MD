@@ -184,7 +184,7 @@ The dashboard has a reporting page at `/dashboard/reports`. You ask a question, 
 
 - **Data.** Every webhook execution is streamed to a BigQuery table (`hooklab.executions` by default), including request and response bodies.
 - **The model does not write the SQL.** Gemini (`gemini-2.0-flash` on Vertex AI by default) returns JSON fragments: the columns to select, an extra condition, group by, order by and a limit. `server/utils/sql-assembler.ts` validates them and assembles the query.
-- **The server owns the safety clauses.** It writes the `user_id` filter, the time window and the `LIMIT` itself, passing them as query parameters. The model's extra condition is wrapped in `AND (...)`, so it can narrow the result but not widen it.
+- **The server owns the safety clauses.** It writes the `user_id` filter, the time window and the `LIMIT` itself, passing them as query parameters. The model's extra condition is wrapped in `AND (...)`, so it can narrow the result but not widen it. A fragment whose brackets or quotes do not close is refused, so it cannot step outside that wrapper.
 - **Checks before a query runs.** A dry run estimates the scan, and a query estimated over 500 MiB is refused. The real job is capped again with `maximumBytesBilled`. Results are limited to 1,000 rows.
 - **Windows.** 7, 30, 90 or 180 days. Guests get 7 days only.
 - **Daily limits** (per UTC day, enforced on the server): guests get 2 queries and 100 MiB scanned; registered users get 50 queries and 5 GiB. Queries from one user must be at least 2 seconds apart, tracked in memory on each server instance.

@@ -15,11 +15,6 @@
  *   [GROUP BY {group_by}]
  *   [ORDER BY {order_by}]
  *   LIMIT min({limit}, REPORT_MAX_ROWS)
- *
- * Because the user_id + time-window predicates are ANDed BEFORE the
- * LLM-supplied where_extra, an attacker cannot weaken them — even
- * `where_extra = "1=1 OR x"` becomes `... AND (1=1 OR x)`, which still
- * ANDs the user_id filter.
  */
 
 import { BQ_DATASET, BQ_TABLE, REPORT_MAX_ROWS } from "../config.ts";
@@ -34,6 +29,7 @@ const FORBIDDEN_TOKENS: { token: RegExp; reason: string }[] = [
   { token: /--/, reason: "SQL line comments not allowed" },
   { token: /\/\*/, reason: "SQL block comments not allowed" },
   { token: /\*\//, reason: "SQL block comments not allowed" },
+  { token: /\bSELECT\b/i, reason: "sub-selects not allowed" },
   { token: /\bUNION\b/i, reason: "UNION not allowed" },
   { token: /\bJOIN\b/i, reason: "JOIN not allowed" },
   {
@@ -57,6 +53,26 @@ const FORBIDDEN_TOKENS: { token: RegExp; reason: string }[] = [
   // doesn't need to reference them. Disallowing keeps fragments clean.
   { token: /@user_?id\b/i, reason: "@userId is scaffolded by the backend" },
 ];
+
+const TRIPLE_QUOTE = /'''|"""/;
+const QUOTED_TEXT = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/gs;
+const UNSAFE_OUTSIDE_QUOTES = /['"`\\#]/;
+
+function isSelfContained(fragment: string): boolean {
+  if (TRIPLE_QUOTE.test(fragment)) return false;
+
+  const code = fragment.replace(QUOTED_TEXT, " ");
+  if (UNSAFE_OUTSIDE_QUOTES.test(code)) return false;
+
+  let openBrackets = 0;
+  for (const character of code) {
+    if (character === "(") openBrackets++;
+    if (character === ")") openBrackets--;
+    if (openBrackets < 0) return false;
+  }
+
+  return openBrackets === 0;
+}
 
 export interface FragmentValidationError {
   field: string;
@@ -89,6 +105,13 @@ function checkFragment(
   }
   for (const { token, reason } of extraForbidden) {
     if (token.test(v)) return { field, reason, value: v };
+  }
+  if (!isSelfContained(v)) {
+    return {
+      field,
+      reason: "brackets and quotes must close inside the fragment",
+      value: v,
+    };
   }
   return null;
 }

@@ -776,11 +776,18 @@ or time-window filter (backend writes them), cannot weaken them with `OR`
 (its WHERE is wrapped in `AND (...)`), cannot inject a different FROM
 or JOIN, and cannot exceed the row LIMIT.
 
+The `AND (...)` wrapper holds only while the fragment stays inside it, so
+every fragment must also be self-contained: each bracket and quote it opens
+it also closes, and no bracket closes one the server opened. Brackets inside
+quoted text do not count. Triple-quoted strings are refused so that the
+check and BigQuery always agree on where a string ends, and `#` outside
+quotes is refused because BigQuery reads it as a comment.
+
 Fragment validation rules: each fragment is rejected if it contains
-`;`, `--`, `/*`, `*/`, `\bUNION\b`, `\bJOIN\b`, `\bFROM\b`, `\bWHERE\b`,
+`;`, `--`, `/*`, `*/`, `\bSELECT\b`, `\bUNION\b`, `\bJOIN\b`, `\bFROM\b`, `\bWHERE\b`,
 `\bLIMIT\b`, `hooklab.*` references, or `@userId`. `select_columns` may
 not be `*` or contain `*` in a comma-separated list. Fragments are
-length-capped at 1000 chars. See `server/utils/sql-assembler.ts`.
+length-capped at 1000 chars and must be self-contained. See `server/utils/sql-assembler.ts`.
 
 **Other hardening:**
 - `maximumBytesBilled` is also passed on the actual BigQuery job (not
