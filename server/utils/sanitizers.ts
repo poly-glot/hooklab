@@ -8,9 +8,14 @@
 const SAFE_HEADER_NAME_PATTERN = /^[a-zA-Z0-9\-]+$/;
 
 const BLOCKED_HEADERS = [
-  "set-cookie",
-  "access-control-allow-origin",
   "access-control-allow-credentials",
+  "access-control-allow-origin",
+  "alt-svc",
+  "clear-site-data",
+  "nel",
+  "report-to",
+  "service-worker-allowed",
+  "set-cookie",
 ] as const;
 
 const STATUS_CODE_MIN = 100;

@@ -62,6 +62,12 @@ A public HTTP endpoint that accepts incoming webhook requests on any HTTP method
 - If the endpoint does not exist, a 404 JSON error is returned
 - Request logs are stored even when script execution fails
 - The response is constructed from raw `Response` object to allow custom headers
+- Every reply under `/w/` carries `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`, set by `server/main.ts` after the script's headers
+
+### Why replies are sandboxed
+`/w/**` shares an origin with the web app, and an endpoint's owner chooses the reply's content type and body. Without the sandbox, HTML returned by an endpoint could run as the app in a visitor's browser. The header gives such a page its own opaque origin and turns its scripts off. `firebase.json` repeats it for `/w/**`, because the site-wide policy there would otherwise replace it wherever Hosting applies its own headers.
+
+The header protects pages that are opened directly. It does not stop a page of the app from loading a script from `/w/`, because both are `'self'` to the app's policy. Serving webhooks from a separate domain is the complete fix, and it needs a hosting change.
 
 ## Dependencies
 - [002 - Webhook Endpoint Management](002-webhook-endpoint-management.md) -- Endpoint must exist

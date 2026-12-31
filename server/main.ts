@@ -4,7 +4,7 @@
  * Sets up Hono application with middleware, routes, and error handling.
  */
 
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import {
@@ -14,6 +14,7 @@ import {
   CORS_METHODS,
   PORT,
   SECURITY_HEADERS,
+  WEBHOOK_SECURITY_HEADERS,
 } from "./config.ts";
 import auth from "./routes/auth.ts";
 import emailAuth from "./routes/email-auth.ts";
@@ -22,18 +23,22 @@ import reports from "./routes/reports.ts";
 import internal from "./routes/internal.ts";
 import webhooks from "./routes/webhooks.ts";
 
-const app = new Hono();
+export const app = new Hono();
 
 // Middleware
 app.use("*", logger());
 
-// Security headers for all responses
-app.use("*", async (c, next) => {
-  await next();
-  for (const [key, value] of Object.entries(SECURITY_HEADERS)) {
-    c.header(key, value);
-  }
-});
+function overrideHeaders(headers: Record<string, string>): MiddlewareHandler {
+  return async (c, next) => {
+    await next();
+    for (const [key, value] of Object.entries(headers)) {
+      c.header(key, value);
+    }
+  };
+}
+
+app.use("*", overrideHeaders(SECURITY_HEADERS));
+app.use("/w/*", overrideHeaders(WEBHOOK_SECURITY_HEADERS));
 
 // CORS configuration
 app.use(
@@ -76,6 +81,8 @@ app.onError((err, c) => {
   return c.json({ error: "Internal server error" }, 500);
 });
 
-console.log(`Hooklab API server running on http://0.0.0.0:${PORT}`);
+if (import.meta.main) {
+  console.log(`Hooklab API server running on http://0.0.0.0:${PORT}`);
 
-Deno.serve({ port: PORT, hostname: "0.0.0.0" }, app.fetch);
+  Deno.serve({ port: PORT, hostname: "0.0.0.0" }, app.fetch);
+}

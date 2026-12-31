@@ -216,18 +216,6 @@ export const DURATION_DAYS: Record<string, number> = {
   "180d": 180,
 };
 
-// ── Validation Patterns ────────────────────────────────────────────
-
-/** Regex pattern for safe HTTP header names */
-export const SAFE_HEADER_NAME_PATTERN = /^[a-zA-Z0-9\-]+$/;
-
-/** Blocked HTTP headers that could enable security attacks */
-export const BLOCKED_HEADERS = [
-  "set-cookie",
-  "access-control-allow-origin",
-  "access-control-allow-credentials",
-] as const;
-
 // ── Security Headers ───────────────────────────────────────────────
 
 /** Security headers to apply to all responses */
@@ -239,6 +227,10 @@ export const SECURITY_HEADERS = {
   "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
   "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
   "Cache-Control": "no-store",
+} as const;
+
+export const WEBHOOK_SECURITY_HEADERS = {
+  "Content-Security-Policy": "sandbox",
 } as const;
 
 // ── CORS Configuration ─────────────────────────────────────────────

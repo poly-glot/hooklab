@@ -61,7 +61,7 @@ These identifiers are passed as `undefined` parameters to the IIFE:
 - **Script size**: Max 64 KB (65,536 bytes)
 - **Header names**: Must match `/^[a-zA-Z0-9\-]+$/`
 - **Header values**: CRLF characters stripped (prevents header injection)
-- **Blocked headers**: `Set-Cookie`, `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`
+- **Blocked headers**: `Set-Cookie`, `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`, and the headers that act on a whole origin: `Alt-Svc`, `Clear-Site-Data`, `NEL`, `Report-To`, `Service-Worker-Allowed`
 - **Error messages**: Truncated to 500 characters
 
 ## Data Model

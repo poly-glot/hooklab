@@ -384,7 +384,7 @@ On top of the permissions:
 - Scripts run as a strict-mode async function. `Deno`, `fetch`, `globalThis` and ten other globals are shadowed as `undefined`. This is defence in depth, and the Deno permissions are the main boundary.
 - Scripts containing `import(`, `import` followed by whitespace, or `require(` are rejected.
 - A script is limited to 65,536 bytes. A request body passed to it is cut at 1 MiB, and a reply body over 1 MiB fails the run.
-- Reply headers are sanitised: invalid names and non-string values are dropped, and `set-cookie` and the two CORS `access-control-allow-*` headers are removed.
+- Reply headers are sanitised: invalid names and non-string values are dropped, and `set-cookie`, the two CORS `access-control-allow-*` headers and the headers that act on a whole origin (`alt-svc`, `clear-site-data`, `nel`, `report-to`, `service-worker-allowed`) are removed.
 
 **Timeouts.** A 5-second timer inside the Worker stops scripts that await. A script that never yields cannot be stopped by that timer, so the server also terminates the Worker after 10 seconds.
 
@@ -405,6 +405,8 @@ Configured in `firebase.json` and applied by Firebase Hosting:
 | Strict-Transport-Security | `max-age=63072000; includeSubDomains; preload`                 | Forces HTTPS                      |
 
 The Deno server adds its own security headers to every response, including `X-Content-Type-Options`, `X-Frame-Options`, `Strict-Transport-Security` and `Cache-Control: no-store`.
+
+Every reply under `/w/` also carries `Content-Security-Policy: sandbox`, set after the script's own headers. A browser that opens a webhook address shows HTML without running its scripts or forms, and treats the page as a separate origin from the app. API clients ignore the header, so an endpoint can still return any content type.
 
 ### API Server Security
 
