@@ -14,6 +14,7 @@ const BLOCKED_HEADERS = [
   "clear-site-data",
   "connection",
   "content-length",
+  "content-security-policy-report-only",
   "keep-alive",
   "nel",
   "proxy-authenticate",

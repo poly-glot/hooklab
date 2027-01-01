@@ -80,7 +80,8 @@ These identifiers are passed as `undefined` parameters to the IIFE:
 - **Header names**: Must match `/^[a-zA-Z0-9\-]+$/`
 - **Header values**: CRLF characters stripped (prevents header injection). A header whose value has a control character or a character outside Latin-1 is left out, because HTTP cannot carry it
 - **Header limits**: 50 headers, 100 characters for a name, 8,192 for a value, 16,384 in total. Past any of them the run fails
-- **Blocked headers**: `Set-Cookie`, `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`, and the headers that act on a whole origin: `Alt-Svc`, `Clear-Site-Data`, `NEL`, `Report-To`, `Service-Worker-Allowed`. Also the headers that frame the message, which the server sets itself (`Connection`, `Content-Length`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`), the ones that open a sign-in prompt (`WWW-Authenticate` and the `Proxy-` and `Authentication-Info` headers), and `Refresh`, which redirects the browser
+- **Blocked headers**: `Set-Cookie`, `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`, and the headers that act on a whole origin: `Alt-Svc`, `Clear-Site-Data`, `NEL`, `Report-To`, `Service-Worker-Allowed`. Also the headers that frame the message, which the server sets itself (`Connection`, `Content-Length`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`), the ones that open a sign-in prompt (`WWW-Authenticate` and the `Proxy-` and `Authentication-Info` headers), `Refresh`, which redirects the browser after it has shown the page, and `Content-Security-Policy-Report-Only`, which makes the browser send reports to an address the script chooses
+- **Allowed on purpose**: `Location`, because a webhook may answer with a redirect, and `Link`
 - **Error messages**: Truncated to 500 characters
 
 ## Data Model
