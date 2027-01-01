@@ -19,90 +19,38 @@
 
 import { BQ_DATASET, BQ_TABLE, REPORT_MAX_ROWS } from "../config.ts";
 import type { GeminiSQLFragments } from "../types.ts";
+import {
+  BRACKET_KEYWORDS,
+  CAST_TYPES,
+  DATE_PARTS,
+  PLAIN_KEYWORDS,
+  REPORT_COLUMNS,
+  REPORT_FUNCTIONS,
+  RESERVED_WORDS,
+  VALUE_KEYWORDS,
+  WEEKDAYS,
+} from "./report-sql.ts";
 
 const TABLE = `${BQ_DATASET}.${BQ_TABLE}`;
 const FRAGMENT_MAX_CHARS = 1000;
 
-export const REPORT_COLUMNS: ReadonlySet<string> = new Set([
-  "duration_ms",
-  "endpoint_id",
-  "execution_timestamp",
-  "id",
-  "ip",
-  "method",
-  "query_params",
-  "request_body",
-  "request_headers",
-  "response_body",
-  "response_status",
-  "status",
-  "url",
-  "user_id",
-]);
-
-export const REPORT_FUNCTIONS: ReadonlySet<string> = new Set([
-  "ABS",
-  "AVG",
-  "CAST",
-  "COALESCE",
-  "CONCAT",
-  "COUNT",
-  "COUNTIF",
-  "CURRENT_TIMESTAMP",
-  "DATE",
-  "DATE_DIFF",
-  "FORMAT_TIMESTAMP",
-  "IF",
-  "JSON_EXTRACT",
-  "JSON_EXTRACT_SCALAR",
-  "LENGTH",
-  "LOWER",
-  "MAX",
-  "MIN",
-  "REGEXP_CONTAINS",
-  "ROUND",
-  "SAFE_DIVIDE",
-  "SUBSTR",
-  "SUM",
-  "TIMESTAMP_DIFF",
-  "TIMESTAMP_TRUNC",
-  "UPPER",
-]);
-
-function words(list: string): ReadonlySet<string> {
-  return new Set(list.split(/\s+/));
-}
-
-const CAST_TYPES = words("BOOL DATE FLOAT64 INT64 NUMERIC STRING TIMESTAMP");
-const DATED_LITERALS = words("DATE TIMESTAMP");
-const VALUE_KEYWORDS = words("CURRENT_TIMESTAMP END FALSE NULL TRUE");
-const BRACKET_KEYWORDS = words(
-  "AND BETWEEN CASE DISTINCT ELSE IN LIKE NOT OR THEN WHEN",
-);
-const PLAIN_KEYWORDS = words(
-  `AS ASC DAY DESC FIRST HOUR INTERVAL IS LAST MICROSECOND MILLISECOND MINUTE
-   MONTH NULLS QUARTER SECOND WEEK YEAR`,
-);
-
-const RESERVED_WORDS = words(
-  `ALL AND ANY ARRAY AS ASC ASSERT_ROWS_MODIFIED AT BETWEEN BY CASE CAST COLLATE
-   CONTAINS CREATE CROSS CUBE CURRENT DEFAULT DEFINE DESC DISTINCT ELSE END ENUM
-   ESCAPE EXCEPT EXCLUDE EXISTS EXTRACT FALSE FETCH FOLLOWING FOR FROM FULL
-   GROUP GROUPING GROUPS HASH HAVING IF IGNORE IN INNER INTERSECT INTERVAL INTO
-   IS JOIN LATERAL LEFT LIKE LIMIT LOOKUP MERGE NATURAL NEW NO NOT NULL NULLS OF
-   ON OR ORDER OUTER OVER PARTITION PRECEDING PROTO QUALIFY RANGE RECURSIVE
-   RESPECT RIGHT ROLLUP ROWS SELECT SET SOME STRUCT TABLESAMPLE THEN TO TREAT
-   TRUE UNBOUNDED UNION UNNEST USING WHEN WHERE WINDOW WITH WITHIN`,
-);
+const DATED_LITERALS: ReadonlySet<string> = new Set(["DATE", "TIMESTAMP"]);
 
 const SPACE = /[ \t\r\n]+/y;
 const TEXT =
   /[rR]?(?:'(?:[^'\\\r\n]|\\[^\r\n])*'|"(?:[^"\\\r\n]|\\[^\r\n])*")/y;
 const NUMBER = /\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])/y;
 const WORD = /[A-Za-z_]\w*/y;
+const ARRAY_ITEM = /\[(?:SAFE_)?OFFSET\(\d+\)\]/iy;
 const SYMBOL = /<=|>=|<>|!=|<(?!<)|>(?!>)|-(?!-)|\/(?!\*)|[=+*,()]/y;
 
-type TokenKind = "number" | "space" | "symbol" | "text" | "word";
+type TokenKind = "arrayItem" | "number" | "space" | "symbol" | "text" | "word";
+
+type FragmentField =
+  | "group_by"
+  | "order_by"
+  | "select_columns"
+  | "where_extra";
 
 interface Token {
   kind: TokenKind;
@@ -114,6 +62,7 @@ const TOKEN_PATTERNS: [TokenKind, RegExp][] = [
   ["text", TEXT],
   ["number", NUMBER],
   ["word", WORD],
+  ["arrayItem", ARRAY_ITEM],
   ["symbol", SYMBOL],
 ];
 
@@ -165,6 +114,31 @@ function readColumnNames(tokens: Token[]): Set<string> {
   return names;
 }
 
+function opensCallTo(
+  tokens: Token[],
+  bracketIndex: number,
+  name: string,
+): boolean {
+  return tokens[bracketIndex]?.text === "(" &&
+    isWord(tokens[bracketIndex - 1], name);
+}
+
+function isDateSyntax(tokens: Token[], index: number): boolean {
+  const word = tokens[index].text.toUpperCase();
+  if (word === "FROM") return opensCallTo(tokens, index - 2, "EXTRACT");
+  if (word === "WEEK" && tokens[index + 1]?.text === "(") {
+    return WEEKDAYS.has(tokens[index + 2]?.text.toUpperCase());
+  }
+  if (WEEKDAYS.has(word)) return opensCallTo(tokens, index - 1, "WEEK");
+  if (word === "DATE") return opensCallTo(tokens, index - 1, "EXTRACT");
+
+  return DATE_PARTS.has(word) && tokens[index + 1]?.text !== "(";
+}
+
+function isFirstHaving(tokens: Token[], index: number): boolean {
+  return tokens.findIndex((token) => isWord(token, "HAVING")) === index;
+}
+
 type WordRole = "keyword" | "value" | "valuePrefix" | null;
 
 function wordRole(
@@ -172,7 +146,7 @@ function wordRole(
   index: number,
   depth: number,
   columnNames: ReadonlySet<string>,
-  namesColumns: boolean,
+  field: FragmentField,
 ): WordRole {
   const word = tokens[index].text.toUpperCase();
   const name = tokens[index].text.toLowerCase();
@@ -181,10 +155,17 @@ function wordRole(
   if (isWord(tokens[index - 1], "AS")) {
     const isAllowed = depth > 0
       ? CAST_TYPES.has(word)
-      : namesColumns && !RESERVED_WORDS.has(word);
+      : field === "select_columns" && !RESERVED_WORDS.has(word);
     return isAllowed ? "value" : null;
   }
-  if (next?.text === "(") {
+  if (word === "HAVING") {
+    return field === "group_by" && depth === 0 && isFirstHaving(tokens, index)
+      ? "keyword"
+      : null;
+  }
+  if (
+    next?.text === "(" && !WEEKDAYS.has(tokens[index + 2]?.text.toUpperCase())
+  ) {
     if (REPORT_FUNCTIONS.has(word)) return "valuePrefix";
     return BRACKET_KEYWORDS.has(word) ? "keyword" : null;
   }
@@ -192,7 +173,8 @@ function wordRole(
   if (DATED_LITERALS.has(word) && next?.kind === "text") return "valuePrefix";
   if (VALUE_KEYWORDS.has(word)) return "value";
 
-  return BRACKET_KEYWORDS.has(word) || PLAIN_KEYWORDS.has(word)
+  return BRACKET_KEYWORDS.has(word) || PLAIN_KEYWORDS.has(word) ||
+      isDateSyntax(tokens, index)
     ? "keyword"
     : null;
 }
@@ -205,7 +187,7 @@ function isCountAll(tokens: Token[], index: number): boolean {
 function findProblem(
   tokens: Token[],
   columnNames: ReadonlySet<string>,
-  namesColumns: boolean,
+  field: FragmentField,
 ): string | null {
   let depth = 0;
   let followsValue = false;
@@ -213,7 +195,7 @@ function findProblem(
   for (const [index, token] of tokens.entries()) {
     const { kind, text } = token;
     const role = kind === "word"
-      ? wordRole(tokens, index, depth, columnNames, namesColumns)
+      ? wordRole(tokens, index, depth, columnNames, field)
       : null;
     if (kind === "word" && !role) return "contains a name that is not allowed";
 
@@ -223,6 +205,9 @@ function findProblem(
     if (followsValue && startsValue) {
       return "two values need an operator between them";
     }
+    if (kind === "arrayItem" && !followsValue) {
+      return "an array position needs a value before it";
+    }
     if (text === "*" && !followsValue && !isCountAll(tokens, index)) {
       return "* not allowed in column list";
     }
@@ -230,8 +215,8 @@ function findProblem(
     depth = depthAfter(depth, token);
     if (depth < 0) return "brackets must close inside the fragment";
 
-    followsValue = kind === "number" || kind === "text" || text === ")" ||
-      role === "value";
+    followsValue = kind === "number" || kind === "text" ||
+      kind === "arrayItem" || text === ")" || role === "value";
   }
 
   return depth === 0 ? null : "brackets must close inside the fragment";
@@ -250,7 +235,7 @@ export type AssembleResult =
   | { ok: false; errors: FragmentValidationError[] };
 
 function checkFragment(
-  field: string,
+  field: FragmentField,
   value: string | undefined,
   columnNames: ReadonlySet<string>,
 ): FragmentValidationError | null {
@@ -265,7 +250,7 @@ function checkFragment(
 
   const tokens = tokenize(value);
   const reason = tokens
-    ? findProblem(tokens, columnNames, field === "select_columns")
+    ? findProblem(tokens, columnNames, field)
     : "contains a character that is not allowed";
 
   return reason ? { field, reason, value } : null;

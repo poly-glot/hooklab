@@ -781,12 +781,14 @@ every fragment is read token by token and only listed tokens pass:
 
 - columns of the executions table, and in `group_by` and `order_by` also the
   names that `select_columns` gives with `AS`
-- the functions named in the system prompt (a test compares both lists)
+- the functions, date parts, weekdays and `CAST` types in
+  `server/utils/report-sql.ts`
 - text in single or double quotes, and numbers
-- `AND OR NOT IN LIKE BETWEEN IS`, `CASE`, `DISTINCT`, `INTERVAL`, sort order,
-  date parts and the types a `CAST` needs
+- `AND OR NOT IN LIKE BETWEEN IS`, `CASE`, `DISTINCT`, `INTERVAL` and sort order
 - comparison and arithmetic operators, commas and brackets that close inside
   the fragment
+- `FROM` inside `EXTRACT(part FROM column)` only, `[OFFSET(n)]` after a value,
+  and one `HAVING` at the end of `group_by`
 
 Anything else is refused. That covers system variables, query parameters,
 functions with a dot in the name, comments, backticks, set operators, the pipe
@@ -795,9 +797,12 @@ values in a row are refused too, so a keyword cannot hide behind a number. The
 words inside quoted text are not checked. Fragments are length-capped at 1000
 characters. See `server/utils/sql-assembler.ts`.
 
-The list is a limit on questions as well: a percentile, for example, needs a
-function the prompt does not name. Add a function to the prompt and to
-`REPORT_FUNCTIONS` together.
+The system prompt is built from the same file, so the model is told exactly what
+the validator accepts, and told plainly what it refuses. When the two lists were
+kept apart, the prompt stayed silent about backticks and `TIMESTAMP_SUB`, and
+ordinary questions about "today" or "the last 24 hours" failed validation. Add a
+function to `REPORT_FUNCTIONS` and both change. Only add functions that read the
+row they are given and have no side effect.
 
 **Other hardening:**
 - `maximumBytesBilled` is also passed on the actual BigQuery job (not

@@ -8,11 +8,15 @@
  */
 import { assertEquals, assertStringIncludes } from "@std/assert";
 import { SYSTEM_PROMPT } from "../../services/gemini.ts";
+import type { GeminiSQLFragments } from "../../types.ts";
 import {
-  assembleSQL,
+  CAST_TYPES,
+  DATE_PARTS,
   REPORT_COLUMNS,
   REPORT_FUNCTIONS,
-} from "../sql-assembler.ts";
+  WEEKDAYS,
+} from "../report-sql.ts";
+import { assembleSQL } from "../sql-assembler.ts";
 
 // ── Happy-path ────────────────────────────────────────────────────────
 
@@ -188,7 +192,6 @@ const UNLISTED_FRAGMENTS: [FragmentField, string][] = [
   ["where_extra", "url = 'a' 'b'"],
   ["group_by", "ALL"],
   ["group_by", "ROLLUP (method)"],
-  ["group_by", "method HAVING TRUE"],
   ["order_by", "total DESC"],
   ["order_by", "id UNION ALL"],
 ];
@@ -206,16 +209,132 @@ for (const [field, value] of UNLISTED_FRAGMENTS) {
   });
 }
 
-Deno.test("the validator and the prompt name the same columns and functions", () => {
-  const promptColumns = [...SYSTEM_PROMPT.matchAll(/^- (\w+) \([A-Z0-9]+\)/gm)]
-    .map(([, name]) => name);
-  const promptFunctions = SYSTEM_PROMPT
+const REALISTIC_QUESTIONS: [string, Partial<GeminiSQLFragments>][] = [
+  ["today", {
+    select_columns: "COUNT(*) AS total",
+    where_extra: "DATE(execution_timestamp) = CURRENT_DATE()",
+  }],
+  ["today, from a timestamp", {
+    select_columns: "COUNT(*) AS total",
+    where_extra:
+      "execution_timestamp >= TIMESTAMP(CURRENT_DATE()) AND execution_timestamp >= TIMESTAMP('2026-12-31')",
+  }],
+  ["the last 24 hours", {
+    select_columns: "status, COUNT(*) AS total",
+    where_extra:
+      "execution_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR)",
+    group_by: "status",
+    order_by: "total DESC",
+  }],
+  ["yesterday", {
+    select_columns: "COUNT(*) AS total",
+    where_extra:
+      "DATE(execution_timestamp) = DATE_SUB(CURRENT_DATE(), INTERVAL 1 DAY)",
+  }],
+  ["this week", {
+    select_columns: "DATE(execution_timestamp) AS day, COUNT(*) AS total",
+    where_extra:
+      "DATE(execution_timestamp) >= DATE_TRUNC(CURRENT_DATE(), WEEK(MONDAY))",
+    group_by: "day",
+    order_by: "day",
+  }],
+  ["by hour", {
+    select_columns:
+      "TIMESTAMP_TRUNC(execution_timestamp, HOUR) AS hour, COUNT(*) AS total",
+    group_by: "hour",
+    order_by: "hour",
+  }],
+  ["by hour of the day", {
+    select_columns:
+      "EXTRACT(HOUR FROM execution_timestamp) AS hour, COUNT(*) AS total",
+    group_by: "hour",
+    order_by: "hour",
+  }],
+  ["by day of the week", {
+    select_columns:
+      "EXTRACT(DAYOFWEEK FROM execution_timestamp) AS weekday, COUNT(*) AS total",
+    group_by: "weekday",
+  }],
+  ["the 95th percentile", {
+    select_columns:
+      "APPROX_QUANTILES(duration_ms, 100)[OFFSET(95)] AS p95, method",
+    group_by: "method",
+  }],
+  ["addresses that called more than 10 times", {
+    select_columns: "ip, COUNT(*) AS total",
+    group_by: "ip HAVING COUNT(*) > 10 AND total < 500",
+    order_by: "total DESC",
+  }],
+];
+
+for (const [question, fragments] of REALISTIC_QUESTIONS) {
+  Deno.test(`ACCEPT a question about ${question}`, () => {
+    const result = assembleSQL({
+      select_columns: "id",
+      explanation: "...",
+      suggestedFormat: "table",
+      ...fragments,
+    });
+
+    assertEquals(result.ok, true, JSON.stringify(result));
+  });
+}
+
+const MISPLACED_SYNTAX: [FragmentField, string][] = [
+  ["where_extra", "TRUE HAVING COUNT(*) > 1"],
+  ["order_by", "id HAVING TRUE"],
+  ["group_by", "method HAVING TRUE HAVING TRUE"],
+  ["select_columns", "EXTRACT(HOUR FROM secrets) AS hour"],
+  ["select_columns", "DATE(execution_timestamp FROM id) AS day"],
+  ["select_columns", "id[OFFSET(id)] AS first"],
+  ["select_columns", "[OFFSET(1)] AS first"],
+  ["select_columns", "MONDAY AS day"],
+  ["select_columns", "COUNT(*) total"],
+];
+
+for (const [field, value] of MISPLACED_SYNTAX) {
+  Deno.test(`REJECT misplaced ${field}: ${value}`, () => {
+    const result = assembleSQL({
+      select_columns: "id",
+      explanation: "...",
+      suggestedFormat: "table",
+      [field]: value,
+    });
+
+    assertEquals(result.ok, false, JSON.stringify(result));
+  });
+}
+
+Deno.test("every column, function, type and date part the validator allows is in the prompt", () => {
+  const promptWords = new Set(SYSTEM_PROMPT.match(/\w+/g));
+  const allowed = [
+    ...REPORT_COLUMNS.keys(),
+    ...REPORT_FUNCTIONS,
+    ...CAST_TYPES,
+    ...DATE_PARTS,
+    ...WEEKDAYS,
+  ];
+
+  assertEquals(allowed.filter((name) => !promptWords.has(name)), []);
+});
+
+Deno.test("every function the prompt names is accepted", () => {
+  const listed = SYSTEM_PROMPT
     .split("## Allowed BigQuery functions")[1]
     .split("##")[0]
-    .match(/[A-Z_]+/g);
+    .match(/[A-Z_]+/g) ?? [];
 
-  assertEquals([...REPORT_COLUMNS].sort(), promptColumns.sort());
-  assertEquals([...REPORT_FUNCTIONS, "CASE"].sort(), promptFunctions!.sort());
+  assertEquals(
+    listed.filter((name) =>
+      !assembleSQL({
+        select_columns: `${name}(id) AS result`,
+        explanation: "...",
+        suggestedFormat: "table",
+      }).ok
+    ),
+    [],
+  );
+  assertEquals(listed.length, REPORT_FUNCTIONS.size);
 });
 
 const REJECT_CASES: {

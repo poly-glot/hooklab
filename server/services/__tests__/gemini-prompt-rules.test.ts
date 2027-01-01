@@ -18,7 +18,7 @@ import {
 
 Deno.test("SYSTEM_PROMPT_VERSION pins the contract", () => {
   // Bump this when you change SYSTEM_PROMPT meaningfully.
-  assertEquals(SYSTEM_PROMPT_VERSION, "fragments-v1");
+  assertEquals(SYSTEM_PROMPT_VERSION, "fragments-v2");
 });
 
 Deno.test("prompt requires fragment output, not full SQL string", () => {
