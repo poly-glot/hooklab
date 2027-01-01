@@ -16,7 +16,11 @@ import {
   WORKER_SHUTDOWN_TIME,
 } from "../config.ts";
 import type { ScriptRequest, ScriptResult } from "../types.ts";
-import { sanitizeHeaders, sanitizeStatusCode } from "../utils/sanitizers.ts";
+import {
+  exceedsHeaderLimits,
+  sanitizeHeaders,
+  sanitizeStatusCode,
+} from "../utils/sanitizers.ts";
 
 let runningScripts = 0;
 let shutdownDeadlines: number[] = [];
@@ -69,6 +73,10 @@ export function readWorkerMessage(message: unknown): ScriptResult {
     return failure(
       `Response body too large (${bodyBytes} bytes, max ${MAX_RESPONSE_BODY_SIZE} bytes)`,
     );
+  }
+
+  if (exceedsHeaderLimits(headers)) {
+    return failure("Response headers are too large");
   }
 
   return {

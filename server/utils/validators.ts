@@ -152,10 +152,10 @@ function validateOptionalStatusCode(
     errors.push({ field: "defaultStatusCode", message: "Status code must be a number" });
     return;
   }
-  if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) {
+  if (!Number.isInteger(statusCode) || statusCode < 200 || statusCode > 599) {
     errors.push({
       field: "defaultStatusCode",
-      message: "Status code must be between 100 and 599",
+      message: "Status code must be between 200 and 599",
     });
   }
 }

@@ -108,12 +108,6 @@ export const KEY_CACHE_DEFAULT_TTL = 3_600_000;
 /** Token expiry leeway for clock skew (seconds) - 5 minutes */
 export const TOKEN_EXPIRY_LEEWAY = 300;
 
-// ── HTTP Status Codes ──────────────────────────────────────────────
-
-/** Valid HTTP status code range */
-export const STATUS_CODE_MIN = 100;
-export const STATUS_CODE_MAX = 599;
-
 // ── External URLs ──────────────────────────────────────────────────
 
 /** Google's public key endpoint for Firebase token verification */

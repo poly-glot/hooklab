@@ -218,11 +218,11 @@ const sanitizationCases: [string, string, (r: ScriptResult) => void][] = [
     },
   ],
   [
-    "negative status code gets clamped to 100",
+    "negative status code gets clamped to 200",
     "return { status: -1 };",
     (r) => {
       assertEquals(r.success, true);
-      assertEquals(r.response!.status, 100);
+      assertEquals(r.response!.status, 200);
     },
   ],
   [
@@ -352,6 +352,14 @@ const workerMessageCases: [string, unknown, (r: ScriptResult) => void][] = [
     JSON.stringify({ success: true, response: { headers: ["a"], body: "" } }),
     (r) =>
       assertEquals(r.response?.headers, { "Content-Type": "application/json" }),
+  ],
+  [
+    "headers over the limits fail the run",
+    JSON.stringify({
+      success: true,
+      response: { headers: { "X-Large": "x".repeat(20_000) }, body: "" },
+    }),
+    (r) => assertEquals(r.error, "Response headers are too large"),
   ],
   [
     "status and headers are cleaned",

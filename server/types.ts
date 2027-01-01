@@ -128,7 +128,7 @@ export interface ScriptRequest {
 
 /** Expected structure of user script response */
 export interface ScriptResponse {
-  /** HTTP status code (100-599) */
+  /** HTTP status code (200-599) */
   status?: number;
   /** Response headers */
   headers?: Record<string, string>;

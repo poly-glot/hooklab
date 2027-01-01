@@ -18,12 +18,13 @@ import {
 import { streamExecutionToBigQuery } from "../services/bigquery.ts";
 import { runScript } from "../services/script-runner.ts";
 import { reserveWebhook } from "../services/webhook-quota.ts";
+import { sanitizeHeaders, sanitizeStatusCode } from "../utils/sanitizers.ts";
 import type { RateLimitEntry } from "../types.ts";
 
 const webhooks = new Hono();
 
 /** HTTP status codes that must not include a response body. */
-const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 // Simple rate limiter per endpoint
 const endpointRateLimits = new Map<string, RateLimitEntry>();
@@ -82,10 +83,10 @@ webhooks.all("/:endpointId", async (c) => {
   const ip = c.req.header("x-forwarded-for") ?? "unknown";
 
   // Execute user script if available
-  let responseStatus = endpoint.defaultStatusCode;
-  let responseHeaders: Record<string, string> = {
+  let responseStatus = sanitizeStatusCode(endpoint.defaultStatusCode);
+  let responseHeaders = sanitizeHeaders({
     "Content-Type": endpoint.defaultContentType,
-  };
+  });
   let responseBody = endpoint.defaultBody;
 
   if (endpoint.script?.trim()) {

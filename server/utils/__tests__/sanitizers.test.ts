@@ -6,6 +6,7 @@
 
 import { assertEquals } from "@std/assert";
 import {
+  exceedsHeaderLimits,
   isHeaderBlocked,
   isHeaderNameSafe,
   sanitizeHeaders,
@@ -18,7 +19,9 @@ const statusCodeCases: [string, unknown, number][] = [
   // [label, input, expected]
 
   // Valid codes — pass through
-  ["minimum valid (100)", 100, 100],
+  ["minimum valid (200)", 200, 200],
+  ["informational (100) becomes 200", 100, 200],
+  ["informational (199) becomes 200", 199, 200],
   ["standard OK (200)", 200, 200],
   ["redirect (301)", 301, 301],
   ["not found (404)", 404, 404],
@@ -26,10 +29,10 @@ const statusCodeCases: [string, unknown, number][] = [
   ["maximum valid (599)", 599, 599],
 
   // Boundary clamping
-  ["below minimum clamps to 100", 50, 100],
+  ["below minimum clamps to 200", 50, 200],
   ["above maximum clamps to 599", 700, 599],
-  ["zero clamps to 100", 0, 100],
-  ["negative clamps to 100", -1, 100],
+  ["zero clamps to 200", 0, 200],
+  ["negative clamps to 200", -1, 200],
   ["large number clamps to 599", 9999, 599],
 
   // Invalid types → default 200
@@ -139,11 +142,45 @@ const headerCases: [string, unknown, Record<string, string>][] = [
     { "X-CR": "before\rafter" },
     { "X-CR": "beforeafter" },
   ],
+  [
+    "a value outside Latin-1 is removed",
+    { "X-Emoji": "caf\u00e9 \u{1F600}", "X-Accent": "caf\u00e9" },
+    { "X-Accent": "caf\u00e9" },
+  ],
+  [
+    "a control character removes the header",
+    { "X-Null": "a\0b", "X-Tab": "a\tb" },
+    { "X-Tab": "a\tb" },
+  ],
+  ["an array returns defaults", ["value"], DEFAULT_HEADERS],
 ];
 
 for (const [label, input, expected] of headerCases) {
   Deno.test(`sanitizeHeaders: ${label}`, () => {
     assertEquals(sanitizeHeaders(input), expected);
+  });
+}
+
+function manyHeaders(count: number, value: string): Record<string, string> {
+  return Object.fromEntries(
+    Array.from({ length: count }, (_, index) => [`X-${index}`, value]),
+  );
+}
+
+const headerLimitCases: [string, unknown, boolean][] = [
+  ["no headers", undefined, false],
+  ["50 headers", manyHeaders(50, "ok"), false],
+  ["51 headers", manyHeaders(51, "ok"), true],
+  ["a name of 100 characters", { ["X".repeat(100)]: "ok" }, false],
+  ["a name of 101 characters", { ["X".repeat(101)]: "ok" }, true],
+  ["a value of 8,192 characters", { "X-Long": "x".repeat(8_192) }, false],
+  ["a value of 8,193 characters", { "X-Long": "x".repeat(8_193) }, true],
+  ["three values that pass 16,384 in total", manyHeaders(3, "x".repeat(6_000)), true],
+];
+
+for (const [label, headers, expected] of headerLimitCases) {
+  Deno.test(`exceedsHeaderLimits: ${label}`, () => {
+    assertEquals(exceedsHeaderLimits(headers), expected);
   });
 }
 
@@ -155,6 +192,22 @@ const blockedCases: [string, string, boolean][] = [
   ["SET-COOKIE uppercase", "SET-COOKIE", true],
   ["access-control-allow-origin", "access-control-allow-origin", true],
   ["Access-Control-Allow-Credentials", "Access-Control-Allow-Credentials", true],
+  ...[
+    "Authentication-Info",
+    "Connection",
+    "Content-Length",
+    "Keep-Alive",
+    "Proxy-Authenticate",
+    "Proxy-Authentication-Info",
+    "Proxy-Authorization",
+    "Proxy-Connection",
+    "Refresh",
+    "TE",
+    "Trailer",
+    "Transfer-Encoding",
+    "Upgrade",
+    "WWW-Authenticate",
+  ].map((name): [string, string, boolean] => [name, name, true]),
   ["content-type is not blocked", "content-type", false],
   ["x-custom is not blocked", "x-custom", false],
   ["authorization is not blocked", "authorization", false],

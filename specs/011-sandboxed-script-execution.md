@@ -74,12 +74,13 @@ These identifiers are passed as `undefined` parameters to the IIFE:
 `eval` and `Function` are not shadowed, so a script can reach the real global object through `Function("return this")()`. `Deno` and `fetch` exist there, and every call that needs a permission throws `NotCapable`. The permissions are the boundary; the shadowing only makes the intent clear.
 
 ### Output Sanitization (on the server)
-- **Status code**: Clamped to integer in range [100, 599]
+- **Status code**: Clamped to integer in range [200, 599]. A 1xx status is not a final reply, and the server cannot send one
 - **Response body**: Max 1 MB (1,048,576 bytes)
 - **Script size**: Max 64 KB (65,536 bytes)
 - **Header names**: Must match `/^[a-zA-Z0-9\-]+$/`
-- **Header values**: CRLF characters stripped (prevents header injection)
-- **Blocked headers**: `Set-Cookie`, `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`, and the headers that act on a whole origin: `Alt-Svc`, `Clear-Site-Data`, `NEL`, `Report-To`, `Service-Worker-Allowed`
+- **Header values**: CRLF characters stripped (prevents header injection). A header whose value has a control character or a character outside Latin-1 is left out, because HTTP cannot carry it
+- **Header limits**: 50 headers, 100 characters for a name, 8,192 for a value, 16,384 in total. Past any of them the run fails
+- **Blocked headers**: `Set-Cookie`, `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`, and the headers that act on a whole origin: `Alt-Svc`, `Clear-Site-Data`, `NEL`, `Report-To`, `Service-Worker-Allowed`. Also the headers that frame the message, which the server sets itself (`Connection`, `Content-Length`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`), the ones that open a sign-in prompt (`WWW-Authenticate` and the `Proxy-` and `Authentication-Info` headers), and `Refresh`, which redirects the browser
 - **Error messages**: Truncated to 500 characters
 
 ## Data Model

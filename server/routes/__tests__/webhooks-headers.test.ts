@@ -67,3 +67,67 @@ Deno.test("an unknown webhook address is sandboxed too", async () => {
     await response.body?.cancel();
   });
 });
+
+Deno.test("a script cannot set the framing or sign-in headers", async () => {
+  const headers = {
+    "Connection": "upgrade",
+    "Content-Length": "3",
+    "Refresh": "0; url=https://example.com",
+    "Transfer-Encoding": "chunked",
+    "Upgrade": "h2c",
+    "WWW-Authenticate": "Basic realm=HookLab",
+  };
+
+  await withFakeBackend({
+    "users/owner": OWNER,
+    "endpoints/framing": scriptedEndpoint(
+      `return { headers: ${JSON.stringify(headers)}, body: "whole body" };`,
+    ),
+  }, async () => {
+    const response = await app.request("/w/framing");
+
+    for (const name of Object.keys(headers)) {
+      assertEquals(response.headers.get(name), null, name);
+    }
+    assertEquals(await response.text(), "whole body");
+  });
+});
+
+const UNSENDABLE_REPLIES: [string, Record<string, unknown>][] = [
+  [
+    "a script's informational status",
+    scriptedEndpoint("return { status: 101, body: 'ok' };"),
+  ],
+  [
+    "a script's header value outside Latin-1",
+    scriptedEndpoint(
+      "return { headers: { 'X-Name': '\\u{1F600}' }, body: 'ok' };",
+    ),
+  ],
+  [
+    "a stored informational status",
+    { ...scriptedEndpoint(""), defaultStatusCode: 150, defaultBody: "ok" },
+  ],
+  [
+    "a stored content type outside Latin-1",
+    {
+      ...scriptedEndpoint(""),
+      defaultContentType: "text/\u{1F600}",
+      defaultBody: "ok",
+    },
+  ],
+];
+
+for (const [label, endpoint] of UNSENDABLE_REPLIES) {
+  Deno.test(`${label} still gets a reply`, async () => {
+    await withFakeBackend({
+      "users/owner": OWNER,
+      "endpoints/odd": endpoint,
+    }, async () => {
+      const response = await app.request("/w/odd");
+
+      assertEquals(response.status, 200);
+      assertEquals(await response.text(), "ok");
+    });
+  });
+}

@@ -79,7 +79,7 @@ const updateCases: [string, unknown, boolean, string?][] = [
   ["valid name", { name: "Updated" }, true],
   ["valid script", { script: "return {status:200};" }, true],
   ["valid status code (200)", { defaultStatusCode: 200 }, true],
-  ["valid status code (100)", { defaultStatusCode: 100 }, true],
+  ["valid status code (204)", { defaultStatusCode: 204 }, true],
   ["valid status code (599)", { defaultStatusCode: 599 }, true],
   ["valid content type", { defaultContentType: "text/plain" }, true],
   ["valid body", { defaultBody: '{"ok":true}' }, true],
@@ -112,7 +112,7 @@ const updateCases: [string, unknown, boolean, string?][] = [
   // Invalid status code
   ["string status code", { defaultStatusCode: "200" }, false, "defaultStatusCode"],
   ["float status code", { defaultStatusCode: 200.5 }, false, "defaultStatusCode"],
-  ["status code below 100", { defaultStatusCode: 99 }, false, "defaultStatusCode"],
+  ["status code below 200", { defaultStatusCode: 199 }, false, "defaultStatusCode"],
   ["status code above 599", { defaultStatusCode: 600 }, false, "defaultStatusCode"],
   ["NaN status code", { defaultStatusCode: NaN }, false, "defaultStatusCode"],
 

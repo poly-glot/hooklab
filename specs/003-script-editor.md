@@ -36,7 +36,7 @@ interface ScriptRequest {
 ### Script Output (Response Object)
 ```typescript
 interface ScriptResponse {
-  status: number;         // HTTP status code (100-599)
+  status: number;         // HTTP status code (200-599)
   headers: Record<string, string>;  // Response headers
   body: string;           // Response body
 }
@@ -66,10 +66,10 @@ interface ScriptResponse {
 - Script size is limited to 64 KB
 - A script that awaits is stopped after 5 seconds (sandbox worker). A script that never yields is stopped after 10 seconds (script-runner)
 - Response body is limited to 1 MB
-- HTTP status code is clamped to 100-599
+- HTTP status code is clamped to 200-599
 - Blocked patterns in scripts: `import()`, `import` statements, `require()`
 - Blocked global access: `Deno`, `fetch`, `XMLHttpRequest`, `WebSocket`, `Worker`, `SharedWorker`, `importScripts`, `eval`, `Function`, `globalThis`, `self`, `postMessage`, `close`, `addEventListener`, `removeEventListener`
-- Blocked response headers: `Set-Cookie`, `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`
+- Blocked response headers and header limits: see [011](011-sandboxed-script-execution.md)
 - Header names must match `/^[a-zA-Z0-9\-]+$/`; CRLF characters stripped from header values
 - Request object is passed as a frozen object to prevent mutation
 - Scripts run in strict mode (`"use strict"`)
