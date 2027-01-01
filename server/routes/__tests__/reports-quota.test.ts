@@ -90,3 +90,18 @@ Deno.test("an answered question counts once, with the bytes it scanned", async (
     assertEquals((await response.json()).quota.queriesUsed, 1);
   }, answerWith(ANSWERABLE));
 });
+
+Deno.test("a query that fails gives back the bytes it reserved", async () => {
+  await withFakeBackend({}, async (backend) => {
+    const answer = globalThis.fetch;
+    globalThis.fetch = (input, init) =>
+      String(input).endsWith("/queries")
+        ? Promise.resolve(new Response("failed", { status: 500 }))
+        : answer(input, init);
+    const response = await askAsGuest("unlucky");
+
+    assertEquals(response.status, 502);
+    assertEquals(usage(backend, "unlucky"), { queriesUsed: 1, bytesUsed: 0 });
+    await response.body?.cancel();
+  }, answerWith(ANSWERABLE));
+});

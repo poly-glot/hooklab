@@ -66,6 +66,24 @@ Deno.test("each accepted webhook adds one to the owner's daily count", async () 
   });
 });
 
+Deno.test("webhooks that arrive together cannot pass the daily limit", async () => {
+  await withFakeBackend(ownerWithUsage(true, 90), async (backend) => {
+    const responses = await Promise.all(
+      Array.from({ length: 40 }, () => app.request("/w/counted")),
+    );
+    await Promise.all(responses.map((response) => response.body?.cancel()));
+
+    assertEquals(
+      responses.filter((response) => response.status === 200).length,
+      10,
+    );
+    assertEquals(
+      backend.documents.get(`webhook_quotas/owner_${TODAY}`)?.requestsUsed,
+      100,
+    );
+  });
+});
+
 Deno.test("the daily cleanup removes counts from earlier days", async () => {
   await withFakeBackend({
     ...ownerWithUsage(true, 5),

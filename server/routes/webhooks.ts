@@ -17,7 +17,7 @@ import {
 } from "../services/firebase-admin.ts";
 import { streamExecutionToBigQuery } from "../services/bigquery.ts";
 import { runScript } from "../services/script-runner.ts";
-import { checkWebhookQuota, recordWebhook } from "../services/webhook-quota.ts";
+import { reserveWebhook } from "../services/webhook-quota.ts";
 import type { RateLimitEntry } from "../types.ts";
 
 const webhooks = new Hono();
@@ -66,11 +66,6 @@ webhooks.all("/:endpointId", async (c) => {
     return c.json({ error: "Rate limit exceeded" }, 429);
   }
 
-  const quotaError = await checkWebhookQuota(endpoint.userId);
-  if (quotaError) {
-    return c.json({ error: quotaError }, 429);
-  }
-
   // Collect request data
   const method = c.req.method;
   const url = c.req.url;
@@ -79,9 +74,11 @@ webhooks.all("/:endpointId", async (c) => {
 
   const body = await c.req.text();
 
-  recordWebhook(endpoint.userId).catch((err) => {
-    console.error("[Webhook] Failed to count webhook:", err);
-  });
+  const quotaError = await reserveWebhook(endpoint.userId);
+  if (quotaError) {
+    return c.json({ error: quotaError }, 429);
+  }
+
   const ip = c.req.header("x-forwarded-for") ?? "unknown";
 
   // Execute user script if available

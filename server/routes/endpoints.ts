@@ -9,7 +9,6 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { authMiddleware } from "../middleware/auth.ts";
 import {
-  createEndpoint,
   deleteByQuery,
   deleteDocument,
   deleteEndpointDoc,
@@ -17,9 +16,10 @@ import {
   getEndpoint,
   getEndpointsByUser,
   getExecutionsByEndpoint,
-  updateDocument,
+  incrementFields,
   updateEndpointFields,
 } from "../services/firebase-admin.ts";
+import { addEndpoints, draftEndpoint } from "../services/endpoint-limit.ts";
 import type {
   ContextVariables,
   CreateEndpointRequest,
@@ -53,15 +53,6 @@ async function getOwnedEndpoint(
   return endpoint;
 }
 
-/** Read current endpointCount, add delta, write back. */
-async function incrementEndpointCount(userId: string, delta: number): Promise<void> {
-  const doc = await getDocument("users", userId);
-  const current = (doc?.endpointCount as number) ?? 0;
-  await updateDocument("users", userId, {
-    endpointCount: Math.max(0, current + delta),
-  });
-}
-
 const UPDATABLE_FIELDS = [
   "name", "script", "defaultStatusCode", "defaultContentType", "defaultBody",
 ] as const;
@@ -86,21 +77,23 @@ endpoints.post("/", async (c) => {
     return c.json({ error: validation.errors?.[0]?.message || "Invalid input" }, 400);
   }
 
-  const owned = await getEndpointsByUser(userId);
-  const quota = checkEndpointQuota(owned.length, isAnonymous);
+  const endpoint = draftEndpoint(userId, body.name.trim(), {
+    script: body.script,
+  });
+  const outcome = await addEndpoints(userId, ({ ownedCount }) =>
+    checkEndpointQuota(ownedCount, isAnonymous).allowed
+      ? { endpoints: [endpoint] }
+      : null);
 
-  if (!quota.allowed) {
+  if (outcome === "busy") {
+    return c.json({ error: "Your endpoints are changing. Try again." }, 503);
+  }
+  if (outcome === "refused") {
+    const { maxEndpoints } = checkEndpointQuota(0, isAnonymous);
     return c.json({
-      error: `Endpoint limit reached (${quota.maxEndpoints}). ${isAnonymous ? "Sign up for a higher quota." : "Delete an endpoint to make room."}`,
+      error: `Endpoint limit reached (${maxEndpoints}). ${isAnonymous ? "Sign up for a higher quota." : "Delete an endpoint to make room."}`,
     }, 429);
   }
-
-  const endpoint = await createEndpoint(userId, body.name.trim(), body.script);
-
-  // Increment user's endpoint counter (fire-and-forget)
-  incrementEndpointCount(userId, 1).catch((err) =>
-    console.error("[Endpoints] Failed to increment endpointCount:", err),
-  );
 
   return c.json({ endpoint }, 201);
 });
@@ -144,7 +137,7 @@ endpoints.delete("/:id", async (c) => {
 
   // Decrement counter and clean up executions (fire-and-forget)
   Promise.all([
-    incrementEndpointCount(userId, -1),
+    incrementFields("users", userId, {}, { endpointCount: -1 }),
     deleteByQuery("executions", [{ field: "endpointId", op: "EQUAL", value: endpoint.id }]),
   ]).catch((err) =>
     console.error("[Endpoints] Post-delete cleanup failed:", err),

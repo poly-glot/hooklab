@@ -22,15 +22,18 @@ import type {
   ReportQueryRequest,
   ReportQueryResponse,
 } from "../types.ts";
-import { dryRunQuery, executeQuery } from "../services/bigquery.ts";
+import {
+  dryRunQuery,
+  executeQuery,
+  type QueryResult,
+} from "../services/bigquery.ts";
 import { generateSQL, generateSummary } from "../services/gemini.ts";
 import { BigQueryError, LLMError } from "../services/errors.ts";
 import {
-  checkBytesQuota,
-  checkQuestionQuota,
+  correctReservedBytes,
   getQuotaStatus,
-  recordBytesScanned,
-  recordQuestion,
+  reserveBytes,
+  reserveQuestion,
 } from "../services/report-quota.ts";
 import { assembleSQL } from "../utils/sql-assembler.ts";
 import type { ChartOutput, TableOutput } from "../types.ts";
@@ -165,11 +168,10 @@ reports.post("/query", async (c) => {
   }
 
   try {
-    const limitError = await checkQuestionQuota(userId, isAnonymous);
+    const limitError = await reserveQuestion(userId, isAnonymous);
     if (limitError) {
       return c.json({ error: limitError }, 429);
     }
-    await recordQuestion(userId);
 
     const timeWindow = computeTimeWindow(body.duration);
 
@@ -222,7 +224,7 @@ reports.post("/query", async (c) => {
       }, 422);
     }
 
-    const bytesError = await checkBytesQuota(
+    const bytesError = await reserveBytes(
       userId,
       isAnonymous,
       dryRun.totalBytesProcessed,
@@ -232,9 +234,17 @@ reports.post("/query", async (c) => {
     }
 
     // 6. Execute query
-    const queryResult = await executeQuery(sql, queryParams, userId);
-
-    await recordBytesScanned(userId, queryResult.totalBytesProcessed);
+    let scannedBytes = 0;
+    let queryResult: QueryResult;
+    try {
+      queryResult = await executeQuery(sql, queryParams, userId);
+      scannedBytes = queryResult.totalBytesProcessed;
+    } finally {
+      await correctReservedBytes(
+        userId,
+        scannedBytes - dryRun.totalBytesProcessed,
+      );
+    }
 
     // 8. Format output
     const format = body.format === "chart" && fragments.chartConfig

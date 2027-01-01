@@ -9,6 +9,8 @@ import { REPORT_QUOTAS } from "../config.ts";
 import type { QuotaStatus } from "../types.ts";
 import { getDocument, incrementFields } from "./firebase-admin.ts";
 
+const COLLECTION = "report_quotas";
+
 export function todayKey(): string {
   return new Date().toISOString().split("T")[0]; // "2026-03-28"
 }
@@ -26,7 +28,7 @@ interface QuotaDoc {
 
 async function getQuotaDoc(userId: string): Promise<QuotaDoc> {
   const docId = quotaDocId(userId);
-  const doc = await getDocument("report_quotas", docId);
+  const doc = await getDocument(COLLECTION, docId);
   if (doc && doc.date === todayKey()) {
     return {
       userId: doc.userId as string,
@@ -54,57 +56,80 @@ export async function getQuotaStatus(
   };
 }
 
-export async function checkQuestionQuota(
+export async function reserveWithinLimit(
+  collection: string,
+  userId: string,
+  field: string,
+  amount: number,
+  limit: number,
+): Promise<boolean> {
+  const add = (delta: number) =>
+    incrementFields(
+      collection,
+      quotaDocId(userId),
+      { userId, date: todayKey() },
+      { [field]: delta },
+    );
+
+  const totals = await add(amount);
+  if (totals[field] <= limit) return true;
+
+  await add(-amount);
+  return false;
+}
+
+export async function reserveQuestion(
   userId: string,
   isAnonymous: boolean,
 ): Promise<string | null> {
-  const status = await getQuotaStatus(userId, isAnonymous);
-  if (status.queriesUsed < status.queriesLimit) return null;
+  const { queriesUsed, queriesLimit } = await getQuotaStatus(
+    userId,
+    isAnonymous,
+  );
+  const reserved = queriesUsed < queriesLimit &&
+    await reserveWithinLimit(
+      COLLECTION,
+      userId,
+      "queriesUsed",
+      1,
+      queriesLimit,
+    );
+  if (reserved) return null;
 
-  return `Daily query limit reached (${status.queriesLimit}). Try again tomorrow.`;
+  return `Daily query limit reached (${queriesLimit}). Try again tomorrow.`;
 }
 
-export async function checkBytesQuota(
+export async function reserveBytes(
   userId: string,
   isAnonymous: boolean,
   estimatedBytes: number,
 ): Promise<string | null> {
-  const status = await getQuotaStatus(userId, isAnonymous);
+  const { bytesUsed, bytesLimit } = await getQuotaStatus(userId, isAnonymous);
+  const reserved = bytesUsed + estimatedBytes <= bytesLimit &&
+    await reserveWithinLimit(
+      COLLECTION,
+      userId,
+      "bytesUsed",
+      estimatedBytes,
+      bytesLimit,
+    );
+  if (reserved) return null;
 
-  if (status.bytesUsed + estimatedBytes > status.bytesLimit) {
-    const remaining = Math.max(0, status.bytesLimit - status.bytesUsed);
-    const remainingMB = (remaining / (1024 * 1024)).toFixed(1);
-    return `Daily data scan budget remaining: ${remainingMB} MB. This query would exceed it.`;
-  }
-
-  return null;
+  const remaining = Math.max(0, bytesLimit - bytesUsed);
+  const remainingMB = (remaining / (1024 * 1024)).toFixed(1);
+  return `Daily data scan budget remaining: ${remainingMB} MB. This query would exceed it.`;
 }
 
-export async function recordQuestion(userId: string): Promise<void> {
-  await incrementFields(
-    "report_quotas",
-    quotaDocId(userId),
-    { userId, date: todayKey() },
-    { queriesUsed: 1 },
-  );
-}
-
-/**
- * Atomically records the bytes a query scanned against the user's quota.
- *
- * Uses Firestore field transforms (commit API) so concurrent requests
- * never lose increments. The doc is upserted on first write of the day:
- * `userId` and `date` are set via the updateMask, while `bytesUsed` is an
- * atomic INCREMENT transform in the same write.
- */
-export async function recordBytesScanned(
+export async function correctReservedBytes(
   userId: string,
-  bytesProcessed: number,
+  difference: number,
 ): Promise<void> {
+  if (difference === 0) return;
+
   await incrementFields(
-    "report_quotas",
+    COLLECTION,
     quotaDocId(userId),
     { userId, date: todayKey() },
-    { bytesUsed: bytesProcessed },
+    { bytesUsed: difference },
   );
 }

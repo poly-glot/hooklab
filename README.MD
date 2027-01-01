@@ -424,7 +424,6 @@ Every reply under `/w/` also carries `Content-Security-Policy: sandbox`, set aft
 ## Known Limits
 
 - **A new guest account starts with new limits.** Anonymous accounts are free to create, so the guest limits hold for one account, not for one person.
-- **Limits can be passed by a small margin.** The daily counts are read before the work and written after, so requests that arrive together can each pass the check.
 - **No per-Worker memory or CPU limit.** Deno has no such setting. Scripts are limited by size, time and the number that run at once. A script that uses up the memory stops the whole server instance, not only its own Worker.
 - **The script cap is shared.** All endpoints on an instance use the same 20 places, so one busy endpoint can take them from the others.
 - **Rate limits are per server instance.** The webhook limit, the reporting spacing and the email-link limit are held in memory on each Cloud Run instance.

@@ -5,10 +5,12 @@ type FakeDocument = Record<string, unknown>;
 export interface FakeBackend {
   documents: Map<string, FakeDocument>;
   calls: string[];
+  versions: Map<string, number>;
 }
 
 interface CommitWrite {
   update: { name: string; fields: Record<string, unknown> };
+  currentDocument?: { exists?: boolean; updateTime?: string };
   updateTransforms?: {
     fieldPath: string;
     increment: { integerValue: string };
@@ -25,10 +27,41 @@ function documentPath(name: string): string {
   return name.slice(name.indexOf(DOCUMENT_ROOT) + DOCUMENT_ROOT.length);
 }
 
+function versionOf(backend: FakeBackend, path: string): string {
+  return String(backend.versions.get(path) ?? 0);
+}
+
+function store(
+  backend: FakeBackend,
+  path: string,
+  document: FakeDocument,
+): void {
+  backend.documents.set(path, document);
+  backend.versions.set(path, Number(versionOf(backend, path)) + 1);
+}
+
+function isCurrent(
+  backend: FakeBackend,
+  { update, currentDocument }: CommitWrite,
+): boolean {
+  const path = documentPath(update.name);
+  if (currentDocument?.exists === false) return !backend.documents.has(path);
+  if (!currentDocument?.updateTime) return true;
+
+  return versionOf(backend, path) === currentDocument.updateTime;
+}
+
 function commit(backend: FakeBackend, writes: CommitWrite[]): Response {
+  if (!writes.every((write) => isCurrent(backend, write))) {
+    return Response.json({ error: { status: "FAILED_PRECONDITION" } }, {
+      status: 400,
+    });
+  }
+
+  const writeResults = [];
   for (const { update, updateTransforms = [] } of writes) {
     const path = documentPath(update.name);
-    const document = {
+    const document: FakeDocument = {
       ...backend.documents.get(path),
       ...fieldsToObject(update.fields),
     };
@@ -37,10 +70,15 @@ function commit(backend: FakeBackend, writes: CommitWrite[]): Response {
       document[fieldPath] = Number(document[fieldPath] ?? 0) +
         Number(increment.integerValue);
     }
-    backend.documents.set(path, document);
+    store(backend, path, document);
+    writeResults.push({
+      transformResults: updateTransforms.map(({ fieldPath }) => ({
+        integerValue: String(document[fieldPath]),
+      })),
+    });
   }
 
-  return Response.json({});
+  return Response.json({ writeResults });
 }
 
 function runQuery(
@@ -81,12 +119,12 @@ async function answerFirestore(
   if (request.method === "POST") {
     const id = crypto.randomUUID();
     const { fields } = await request.json();
-    backend.documents.set(`${path}/${id}`, fieldsToObject(fields));
+    store(backend, `${path}/${id}`, fieldsToObject(fields));
     return Response.json({ name: `${path}/${id}` });
   }
   if (request.method === "PATCH") {
     const { fields } = await request.json();
-    backend.documents.set(path, {
+    store(backend, path, {
       ...backend.documents.get(path),
       ...fieldsToObject(fields),
     });
@@ -100,7 +138,10 @@ async function answerFirestore(
   const document = backend.documents.get(path);
   if (!document) return Response.json({}, { status: 404 });
 
-  return Response.json({ fields: objectToFields(document) });
+  return Response.json({
+    fields: objectToFields(document),
+    updateTime: versionOf(backend, path),
+  });
 }
 
 export async function withFakeBackend(
@@ -111,6 +152,7 @@ export async function withFakeBackend(
   const backend: FakeBackend = {
     documents: new Map(Object.entries(documents)),
     calls: [],
+    versions: new Map(),
   };
   const realFetch = globalThis.fetch;
 
