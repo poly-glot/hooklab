@@ -26,15 +26,15 @@ A secure execution environment for user-defined JavaScript scripts using Deno Wo
 The outer timeout is the one that always holds. `terminate()` returns at once, but Deno waits about 2 seconds before it stops a script that never yields (measured on Deno 2.5.6), and the script uses CPU until then.
 
 ### Concurrency Cap
-`MAX_CONCURRENT_SCRIPTS` (20) limits the Workers on one server instance. A Worker stopped by the outer timeout keeps its place for `WORKER_SHUTDOWN_TIME` (2 seconds). Past the cap, `runScript` starts no Worker and returns `busy: true`, and the webhook replies with 503 and `Retry-After: 2`. The cap is shared by every endpoint on the instance.
+`MAX_CONCURRENT_SCRIPTS` (20) limits the Workers on one server instance. Past the cap, `runScript` starts no Worker and returns `busy: true`, and the webhook replies with 503 and `Retry-After: 3`. The cap is shared by every endpoint on the instance.
 
-A script that posts its own result and then loops leaves its Worker running for up to 2 seconds that the cap does not count.
+Every Worker is terminated as soon as it replies, fails or times out, and keeps its place for `WORKER_SHUTDOWN_TIME` (2.5 seconds) after that. A script can return at once and leave a timer that loops, and Deno has no event for a Worker that has really stopped, so the server cannot tell which Workers are still busy. The cost is throughput: one instance runs about 8 scripts a second.
 
 ### What Deno Cannot Limit
 - **Memory.** `deno.permissions` has no heap setting, and a Worker shares the process with the server. When a script exhausts the V8 heap, the whole process exits (measured on Deno 2.5.6, exit code 133) and `onerror` never runs. Every request on that instance fails until Cloud Run replaces it.
-- **CPU.** A Worker can use a full core until it is stopped.
+- **CPU.** A Worker can use a full core until it is stopped. A script can also start Workers of its own, which hold no place in the cap. They have no more permissions than the script, and they stop when it does (measured on Deno 2.5.6: four looping ones stopped within 2.5 seconds).
 
-Containing either one needs a separate process or service for scripts.
+Both are known limits. The follow-up is to run scripts in a separate process or service with its own memory and CPU limits, so that a script can only take down the place it runs in.
 
 ### Execution Pipeline
 ```

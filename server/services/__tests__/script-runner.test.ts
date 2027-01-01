@@ -12,9 +12,28 @@ import { assertEquals } from "@std/assert";
 import {
   MAX_CONCURRENT_SCRIPTS,
   MAX_SCRIPT_MESSAGE_LENGTH,
+  WORKER_SHUTDOWN_TIME,
 } from "../../config.ts";
-import { readWorkerMessage, runScript } from "../script-runner.ts";
+import {
+  readWorkerMessage,
+  runScript as runScriptOnce,
+} from "../script-runner.ts";
 import type { ScriptRequest, ScriptResult } from "../../types.ts";
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function runScript(
+  script: string,
+  request: ScriptRequest,
+): Promise<ScriptResult> {
+  const result = await runScriptOnce(script, request);
+  if (!result.busy) return result;
+
+  await delay(100);
+  return runScript(script, request);
+}
 
 const BASE_REQUEST: ScriptRequest = {
   method: "POST",
@@ -403,40 +422,46 @@ Deno.test("runScript: request object is frozen", async () => {
   assertEquals(result.response!.body, "frozen");
 });
 
+function runMany(count: number, script: string): Promise<ScriptResult[]> {
+  return Promise.all(
+    Array.from(
+      { length: count },
+      () => runScriptOnce(script, BASE_REQUEST),
+    ),
+  );
+}
+
+function countBusy(results: ScriptResult[]): number {
+  return results.filter((result) => result.busy).length;
+}
+
 Deno.test("runScript: scripts over the concurrency cap are refused, then accepted again", async () => {
-  const start = () =>
-    runScript(
-      "await new Promise((resolve) => setTimeout(resolve, 200)); return {};",
-      BASE_REQUEST,
-    );
-  const results = await Promise.all(
-    Array.from({ length: MAX_CONCURRENT_SCRIPTS + 3 }, start),
+  await delay(WORKER_SHUTDOWN_TIME);
+  const results = await runMany(MAX_CONCURRENT_SCRIPTS + 3, "return {};");
+
+  assertEquals(results.filter((r) => r.success).length, MAX_CONCURRENT_SCRIPTS);
+  assertEquals(countBusy(results), 3);
+
+  await delay(WORKER_SHUTDOWN_TIME);
+  assertEquals(countBusy(await runMany(1, "return {};")), 0);
+});
+
+Deno.test("runScript: a script that loops after it returns keeps its place", async () => {
+  await delay(WORKER_SHUTDOWN_TIME);
+  const looping = await runMany(
+    MAX_CONCURRENT_SCRIPTS,
+    "setTimeout(() => { while (true) {} }, 0); return {};",
   );
 
-  assertEquals(
-    results.filter((r) => r.success).length,
-    MAX_CONCURRENT_SCRIPTS,
-  );
-  assertEquals(results.filter((r) => r.busy).length, 3);
-  assertEquals((await start()).success, true);
+  assertEquals(countBusy(looping), 0);
+  assertEquals(countBusy(await runMany(5, "return {};")), 5);
 });
 
 Deno.test("runScript: a loop that never yields is stopped by the 10-second timeout", async () => {
+  await delay(WORKER_SHUTDOWN_TIME);
   const result = await runScript("while (true) {}", BASE_REQUEST);
 
   assertEquals(result.success, false);
   assertEquals(result.error?.includes("timed out (10s limit)"), true);
-
-  const next = await Promise.all(
-    Array.from(
-      { length: MAX_CONCURRENT_SCRIPTS },
-      () => runScript("return {};", BASE_REQUEST),
-    ),
-  );
-
-  assertEquals(
-    next.filter((r) => r.busy).length,
-    1,
-    "the stopped Worker keeps its place while it shuts down",
-  );
+  assertEquals(countBusy(await runMany(MAX_CONCURRENT_SCRIPTS, "return {};")), 1);
 });

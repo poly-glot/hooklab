@@ -49,7 +49,7 @@ A public HTTP endpoint that accepts incoming webhook requests on any HTTP method
    - **If script exists**: Execute via `runScript()` in sandboxed worker
      - On success: Use script's returned status, headers, body
      - On failure: Return 500 with `{"error":"Script execution failed"}`
-     - When 20 scripts already run on the instance: Return 503 with `Retry-After: 2`
+     - When 20 scripts already run on the instance: Return 503 with `Retry-After: 3`
    - **If no script**: Use endpoint's default response (status, content-type, body)
 5. Log the request with response data to the store
 6. Return the response to the caller

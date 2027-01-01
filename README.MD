@@ -388,7 +388,7 @@ On top of the permissions:
 
 **Timeouts.** A 5-second timer inside the Worker stops scripts that await. A script that never yields cannot be stopped by that timer, so the server also terminates the Worker after 10 seconds.
 
-**Concurrency.** Each server instance runs at most 20 scripts at once. A webhook that arrives when every place is taken gets status 503 with `Retry-After: 2`, and is still logged. Deno needs up to 2 seconds to stop a Worker that never yields, so a script that hits the 10-second limit keeps its place for those 2 seconds.
+**Concurrency.** Each server instance runs at most 20 scripts at once. A webhook that arrives when every place is taken gets status 503 with `Retry-After: 3`, and is still logged. A script keeps its place for 2.5 seconds after it finishes, because Deno needs up to 2 seconds to stop a Worker that still has work and does not say when it has stopped. One instance therefore runs about 8 scripts a second.
 
 **Failures.** If a script fails or times out, the caller receives status 500 with `{"error":"Script execution failed"}`. The endpoint's default reply is not used. It applies only when the endpoint has no script.
 

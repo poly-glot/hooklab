@@ -28,6 +28,11 @@ function hasFreeSlot(): boolean {
   return runningScripts + shutdownDeadlines.length < MAX_CONCURRENT_SCRIPTS;
 }
 
+function releaseSlotAfterShutdown(): void {
+  runningScripts--;
+  shutdownDeadlines.push(Date.now() + WORKER_SHUTDOWN_TIME);
+}
+
 function failure(error: unknown): ScriptResult {
   return {
     success: false,
@@ -122,7 +127,7 @@ export async function runScript(
     const safeResolve = (result: ScriptResult) => {
       if (resolved) return;
       resolved = true;
-      runningScripts--;
+      releaseSlotAfterShutdown();
       clearTimeout(timeout);
       if (worker) {
         try { worker.terminate(); } catch { /* ignore */ }
@@ -133,7 +138,6 @@ export async function runScript(
 
     // Global timeout: kill worker after configured timeout
     const timeout = setTimeout(() => {
-      shutdownDeadlines.push(Date.now() + WORKER_SHUTDOWN_TIME);
       safeResolve({
         success: false,
         error: `Script execution timed out (${SCRIPT_GLOBAL_TIMEOUT / 1000}s limit)`,

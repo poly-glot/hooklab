@@ -26,7 +26,7 @@ Deno.test("a webhook is told to retry when every script slot is taken", async ()
     const response = await app.request("/w/busy");
 
     assertEquals(response.status, 503);
-    assertEquals(response.headers.get("retry-after"), "2");
+    assertEquals(response.headers.get("retry-after"), "3");
     assertEquals(await response.json(), {
       error: "Too many scripts are running. Try again in a moment.",
     });
