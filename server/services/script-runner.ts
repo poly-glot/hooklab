@@ -22,6 +22,10 @@ import {
   sanitizeStatusCode,
 } from "../utils/sanitizers.ts";
 
+const NO_WRITABLE_STORAGE = "/dev/null/none";
+
+Deno.env.set("TMPDIR", NO_WRITABLE_STORAGE);
+
 let runningScripts = 0;
 let shutdownDeadlines: number[] = [];
 

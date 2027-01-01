@@ -58,6 +58,13 @@ The server still treats the message as untrusted: it refuses anything that is no
 }
 ```
 
+### No Storage Between Scripts
+Deno gives a script `caches` without asking for a permission, and keeps its data in a folder that every script shares. One endpoint's script could read what another had stored there, and fill the disk.
+
+`script-runner.ts` points `TMPDIR` at a path that cannot exist, so opening a cache fails. Removing `caches` from the global object is not enough: a script can rebuild the object from `CacheStorage.prototype`, or start a nested Worker, which has a fresh global object. `localStorage`, `sessionStorage`, `indexedDB` and `Deno.openKv` do not exist in a Worker.
+
+Deno also saves the compiled form of a TypeScript module that a script imports from a `data:` address. No script can read it back, but it takes space. In the image, `/deno-dir` belongs to root and the server runs as `deno`, so nothing is saved. In local development these files still go to the Deno cache.
+
 ### Source Code Analysis (blocked patterns)
 | Pattern | Reason |
 |---------|--------|
@@ -105,5 +112,5 @@ See [003 - Script Editor](003-script-editor.md) for ScriptRequest and ScriptResp
 ## Technical Notes
 - The Dockerfile runs Deno with `--unstable-worker-options` to enable per-worker permission configuration.
 - `new Function("request", wrappedScript)` is used for dynamic code evaluation. This is intentional and the only way to execute user scripts without `eval`.
-- The worker is created fresh for each script execution (no pooling), which has a cold-start cost but no script sees what an earlier one left behind.
+- The worker is created fresh for each script execution (no pooling), which has a cold-start cost. With no store to write to, no script sees what an earlier one left behind.
 - The `@ts-ignore` comment on the worker creation options acknowledges that `deno.permissions` is a Deno-specific extension not in the standard Worker API types.
