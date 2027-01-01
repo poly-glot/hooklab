@@ -123,9 +123,16 @@ function opensCallTo(
     isWord(tokens[bracketIndex - 1], name);
 }
 
+function followsExtractedPart(tokens: Token[], index: number): boolean {
+  const partIndex = tokens[index - 1]?.text === ")" ? index - 4 : index - 1;
+
+  return opensCallTo(tokens, partIndex - 1, "EXTRACT") &&
+    isDateSyntax(tokens, partIndex);
+}
+
 function isDateSyntax(tokens: Token[], index: number): boolean {
   const word = tokens[index].text.toUpperCase();
-  if (word === "FROM") return opensCallTo(tokens, index - 2, "EXTRACT");
+  if (word === "FROM") return followsExtractedPart(tokens, index);
   if (word === "WEEK" && tokens[index + 1]?.text === "(") {
     return WEEKDAYS.has(tokens[index + 2]?.text.toUpperCase());
   }

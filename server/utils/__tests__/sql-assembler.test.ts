@@ -250,6 +250,16 @@ const REALISTIC_QUESTIONS: [string, Partial<GeminiSQLFragments>][] = [
     group_by: "hour",
     order_by: "hour",
   }],
+  ["by week that starts on Monday", {
+    select_columns:
+      "EXTRACT(WEEK(MONDAY) FROM execution_timestamp) AS week, COUNT(*) AS total",
+    group_by: "week",
+  }],
+  ["by date, with EXTRACT", {
+    select_columns:
+      "EXTRACT(DATE FROM execution_timestamp) AS day, COUNT(*) AS total",
+    group_by: "day",
+  }],
   ["by day of the week", {
     select_columns:
       "EXTRACT(DAYOFWEEK FROM execution_timestamp) AS weekday, COUNT(*) AS total",
@@ -285,6 +295,11 @@ const MISPLACED_SYNTAX: [FragmentField, string][] = [
   ["order_by", "id HAVING TRUE"],
   ["group_by", "method HAVING TRUE HAVING TRUE"],
   ["select_columns", "EXTRACT(HOUR FROM secrets) AS hour"],
+  ["select_columns", "EXTRACT() FROM id"],
+  ["select_columns", "EXTRACT( FROM id) AS hour"],
+  ["select_columns", "EXTRACT(id FROM id) AS hour"],
+  ["select_columns", "EXTRACT(HOUR) FROM id"],
+  ["select_columns", "EXTRACT(WEEK(MONDAY)) FROM id"],
   ["select_columns", "DATE(execution_timestamp FROM id) AS day"],
   ["select_columns", "id[OFFSET(id)] AS first"],
   ["select_columns", "[OFFSET(1)] AS first"],
