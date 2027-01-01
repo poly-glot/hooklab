@@ -9,7 +9,7 @@
     "check": "cd server && deno check --all main.ts",
     "lint": "cd server && deno lint",
     "fmt": "cd server && deno fmt --check",
-    "test:server": "cd server && FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno test --no-check --allow-net --allow-read --allow-env --allow-run=workers/run-script.sh --ignore=routes/__tests__/seed-fix.test.ts",
-    "test:server:emulator": "cd server && FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno test --no-check --allow-net --allow-read --allow-env --allow-run=workers/run-script.sh"
+    "test:server": "cd server && FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno test --no-check --allow-net --allow-read --allow-env --allow-run=workers/run-script.sh,workers/__tests__/run-script-refused.sh --ignore=routes/__tests__/seed-fix.test.ts",
+    "test:server:emulator": "cd server && FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno test --no-check --allow-net --allow-read --allow-env --allow-run=workers/run-script.sh,workers/__tests__/run-script-refused.sh"
   }
 }

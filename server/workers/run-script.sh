@@ -7,14 +7,8 @@ deno_image_library_path=/usr/local/lib
 first_to_be_killed=1000
 no_writable_storage=/dev/null/none
 
-runs_on_linux() {
-  [ -e /proc/self/oom_score_adj ]
-}
-
-if runs_on_linux; then
-  echo "$first_to_be_killed" > /proc/self/oom_score_adj
-  ulimit -d "$data_limit_in_kib"
-fi
+echo "$first_to_be_killed" > /proc/self/oom_score_adj || true
+ulimit -d "$data_limit_in_kib" || true
 
 export DENO_DIR="$no_writable_storage"
 export DENO_EMIT_CACHE_MODE=disable

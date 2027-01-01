@@ -40,11 +40,11 @@ With a process per script, those scripts stop only themselves, and a place is fr
 | Limit | Value | Purpose |
 |-------|-------|---------|
 | V8 heap (`--max-old-space-size`) | 64 MiB | Objects and strings |
-| Data segment (`ulimit -d`, Linux only) | 448 MiB | Memory outside the heap, such as typed arrays. Deno itself reserves about 350 MiB and touches about 15, so a script can fill about 100 |
-| `oom_score_adj` (Linux only) | 1000 | When the container runs out of memory, the kernel ends a script and not the server |
+| Data segment (`ulimit -d`, where allowed) | 448 MiB | Memory outside the heap, such as typed arrays. Deno itself reserves about 350 MiB and touches about 15, so a script can fill about 100 |
+| `oom_score_adj` (where allowed) | 1000 | When the container runs out of memory, the kernel ends a script and not the server |
 | `nice` | 10 | The server gets the CPU first |
 
-macOS refuses a data limit, so a script run in local development has only the heap limit.
+The data limit and `oom_score_adj` apply where the platform allows them. macOS refuses both, and the Cloud Run sandbox may too. A refusal does not stop the script: the heap limit, the missing permissions and the 10-second timeout still hold.
 
 The three memory limits work together. Twenty scripts that each fill their limit need more than a 512 MiB container has. Without `oom_score_adj` the kernel stopped the server in that test, and with it the server kept answering (measured in `denoland/deno:alpine-2.5.6`). Whether Cloud Run lets the kernel choose, or replaces the instance, has not been tested.
 

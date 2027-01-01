@@ -91,3 +91,17 @@ Deno.test("script process: a script that waits is stopped by the 5-second timer"
     error: "Script execution timed out (5s)",
   });
 });
+
+Deno.test("script process: a script answers when the platform refuses the memory settings", async () => {
+  const process = new Deno.Command(
+    new URL("run-script-refused.sh", import.meta.url),
+    { stderr: "null", stdin: "piped", stdout: "piped" },
+  ).spawn();
+  const input = { script: "return { status: 201 };", request: TEST_REQUEST };
+  await new Blob([JSON.stringify(input)]).stream().pipeTo(process.stdin);
+
+  const { stdout } = await process.output();
+  const reply = JSON.parse(new TextDecoder().decode(stdout) || "null");
+
+  assertEquals(reply?.response?.status, 201);
+});
