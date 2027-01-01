@@ -9,8 +9,11 @@
  */
 
 import { assertEquals } from "@std/assert";
-import { MAX_CONCURRENT_SCRIPTS } from "../../config.ts";
-import { runScript } from "../script-runner.ts";
+import {
+  MAX_CONCURRENT_SCRIPTS,
+  MAX_SCRIPT_MESSAGE_LENGTH,
+} from "../../config.ts";
+import { readWorkerMessage, runScript } from "../script-runner.ts";
 import type { ScriptRequest, ScriptResult } from "../../types.ts";
 
 const BASE_REQUEST: ScriptRequest = {
@@ -247,61 +250,111 @@ for (const [label, script, assertFn] of sanitizationCases) {
   });
 }
 
-function scriptPosting(message: string): string {
-  return `Function("return this")().postMessage(${message}); return {};`;
+const LARGE_ARRAY_REPLY = `{ success: true, response: {
+  status: 200,
+  headers: new Uint8Array(5_000_000),
+  body: "forged",
+} }`;
+
+const channelCases: [string, string][] = [
+  ["postMessage on the real global", "real.postMessage(reply);"],
+  [
+    "the runtime's internal operations",
+    `const { ops, serialize } = real.Deno[real.Deno.internal].core;
+     ops.op_worker_post_message({ data: serialize(reply), transferables: [] });`,
+  ],
+];
+
+for (const [label, send] of channelCases) {
+  Deno.test(`runScript: a script cannot reply through ${label}`, async () => {
+    const result = await runScript(
+      `const real = Function("return this")();
+       const reply = ${LARGE_ARRAY_REPLY};
+       ${send}
+       return {};`,
+      BASE_REQUEST,
+    );
+
+    assertEquals(result.success, false);
+  });
 }
 
-const forgedMessageCases: [string, string, (r: ScriptResult) => void][] = [
+Deno.test("runScript: a reply over the message limit is refused by the Worker", async () => {
+  const result = await runScript(
+    `return { headers: { "X-Large": "x".repeat(3_000_000) }, body: "ok" };`,
+    BASE_REQUEST,
+  );
+
+  assertEquals(result, {
+    success: false,
+    error: "Script response is too large",
+  });
+});
+
+const workerMessageCases: [string, unknown, (r: ScriptResult) => void][] = [
   [
-    "status and headers are cleaned by the server",
-    `{ success: true, response: {
-      status: 99999,
-      headers: { "Set-Cookie": "a=1", "X-Ok": "yes" },
-      body: "forged",
-    } }`,
-    (r) => {
-      assertEquals(r, {
-        success: true,
-        response: { status: 599, headers: { "X-Ok": "yes" }, body: "forged" },
-      });
-    },
+    "an object instead of text fails the run",
+    { success: true, response: { body: "ok" } },
+    (r) => assertEquals(r.success, false),
+  ],
+  [
+    "text over the limit fails the run before it is parsed",
+    "x".repeat(MAX_SCRIPT_MESSAGE_LENGTH + 1),
+    (r) => assertEquals(r.error, "Script response is too large"),
+  ],
+  [
+    "text that is not JSON fails the run",
+    "{",
+    (r) => assertEquals(r.success, false),
+  ],
+  ["null fails the run", "null", (r) => assertEquals(r.success, false)],
+  [
+    "a missing response fails the run",
+    JSON.stringify({ success: true }),
+    (r) => assertEquals(r.success, false),
   ],
   [
     "a body that is not a string fails the run",
-    `{ success: true, response: { status: 200, headers: {}, body: 42 } }`,
+    JSON.stringify({ success: true, response: { body: 42 } }),
     (r) => assertEquals(r.success, false),
   ],
   [
     "a body over the size limit fails the run",
-    `{ success: true, response: { body: "x".repeat(1_048_577) } }`,
-    (r) => {
-      assertEquals(r.success, false);
-      assertEquals(r.error?.includes("too large"), true);
-    },
-  ],
-  [
-    "a missing response fails the run",
-    `{ success: true }`,
-    (r) => assertEquals(r.success, false),
-  ],
-  [
-    "a null message fails the run",
-    `null`,
-    (r) => assertEquals(r.success, false),
+    JSON.stringify({ success: true, response: { body: "x".repeat(1_048_577) } }),
+    (r) => assertEquals(r.error?.includes("too large"), true),
   ],
   [
     "an error that is not a string is replaced",
-    `{ success: false, error: { nested: true } }`,
-    (r) => {
-      assertEquals(r.success, false);
-      assertEquals(typeof r.error, "string");
-    },
+    JSON.stringify({ success: false, error: { nested: true } }),
+    (r) => assertEquals(r, { success: false, error: "Script execution error" }),
+  ],
+  [
+    "a headers array is replaced by the default header",
+    JSON.stringify({ success: true, response: { headers: ["a"], body: "" } }),
+    (r) =>
+      assertEquals(r.response?.headers, { "Content-Type": "application/json" }),
+  ],
+  [
+    "status and headers are cleaned",
+    JSON.stringify({
+      success: true,
+      response: {
+        status: 99999,
+        headers: { "Set-Cookie": "a=1", "X-Ok": "yes" },
+        body: "ok",
+      },
+    }),
+    (r) =>
+      assertEquals(r, {
+        success: true,
+        response: { status: 599, headers: { "X-Ok": "yes" }, body: "ok" },
+      }),
   ],
 ];
 
-for (const [label, message, assertFn] of forgedMessageCases) {
-  Deno.test(`runScript forged message: ${label}`, async () => {
-    assertFn(await runScript(scriptPosting(message), BASE_REQUEST));
+for (const [label, message, assertFn] of workerMessageCases) {
+  Deno.test(`readWorkerMessage: ${label}`, () => {
+    assertFn(readWorkerMessage(message));
   });
 }
 

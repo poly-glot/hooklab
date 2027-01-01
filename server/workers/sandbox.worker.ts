@@ -16,7 +16,7 @@
  * This worker receives:
  *   { script: string, request: { method, headers, query, body, url } }
  *
- * And posts back:
+ * And posts back one JSON string:
  *   { success: true, response: { status, headers, body } }
  *   or { success: false, error: string }
  */
@@ -24,10 +24,12 @@
 // Hardcoded constants to avoid importing config.ts, which reads env vars
 // that are blocked by the worker's sandbox permissions (env: false).
 const MAX_SCRIPT_LENGTH = 65_536;
+const MAX_SCRIPT_MESSAGE_LENGTH = 2_200_000;
 const SCRIPT_WORKER_TIMEOUT = 5_000;
 
 import type {
   ScriptResponse,
+  ScriptResult,
   WorkerMessage,
 } from "../types.ts";
 
@@ -49,13 +51,30 @@ const BLOCKED_GLOBALS = [
   "removeEventListener",
 ] as const;
 
+const stringify = JSON.stringify;
+const postToServer = self.postMessage.bind(self);
+const { internal } = Deno as unknown as { internal: symbol };
+
+Reflect.deleteProperty(self, "postMessage");
+Reflect.deleteProperty(Deno, internal);
+
+function reply(message: ScriptResult): void {
+  const text = stringify(message);
+  postToServer(
+    text.length > MAX_SCRIPT_MESSAGE_LENGTH
+      ? stringify({ success: false, error: "Script response is too large" })
+      : text,
+    [],
+  );
+}
+
 self.onmessage = async (event: MessageEvent) => {
   const { script, request } = event.data as WorkerMessage;
 
   try {
     // ── Step 1: Size Validation ─────────────────────────────────────
     if (typeof script !== "string") {
-      self.postMessage({
+      reply({
         success: false,
         error: "Script must be a string",
       });
@@ -65,7 +84,7 @@ self.onmessage = async (event: MessageEvent) => {
     // Validate byte size (not character count) to prevent Unicode DoS
     const scriptBytes = new TextEncoder().encode(script).length;
     if (scriptBytes > MAX_SCRIPT_LENGTH) {
-      self.postMessage({
+      reply({
         success: false,
         error: `Script too large (${scriptBytes} bytes, max ${MAX_SCRIPT_LENGTH} bytes)`,
       });
@@ -83,7 +102,7 @@ self.onmessage = async (event: MessageEvent) => {
 
     for (const pattern of dangerousPatterns) {
       if (pattern.test(script)) {
-        self.postMessage({
+        reply({
           success: false,
           error: `Script contains blocked pattern: ${pattern.source}`,
         });
@@ -133,20 +152,20 @@ self.onmessage = async (event: MessageEvent) => {
       ? result.body
       : JSON.stringify(result ?? { ok: true });
 
-    self.postMessage({
+    reply({
       success: true,
-      response: JSON.parse(JSON.stringify({
+      response: {
         status: result?.status,
         headers: result?.headers,
         body,
-      })),
+      },
     });
   } catch (error: unknown) {
     // Sanitize error message to avoid leaking internal details
     const message = error instanceof Error
       ? error.message.slice(0, 500)
       : "Unknown script error";
-    self.postMessage({
+    reply({
       success: false,
       error: message,
     });

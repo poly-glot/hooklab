@@ -36,7 +36,9 @@ export function sanitizeHeaders(
     "Content-Type": "application/json",
   };
 
-  if (typeof headers !== "object" || headers === null) {
+  if (
+    typeof headers !== "object" || headers === null || Array.isArray(headers)
+  ) {
     return defaultHeaders;
   }
 

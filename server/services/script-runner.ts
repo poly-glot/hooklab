@@ -11,6 +11,7 @@ import {
   MAX_RESPONSE_BODY_SIZE,
   MAX_SCRIPT_ERROR_LENGTH,
   MAX_SCRIPT_LENGTH,
+  MAX_SCRIPT_MESSAGE_LENGTH,
   SCRIPT_GLOBAL_TIMEOUT,
   WORKER_SHUTDOWN_TIME,
 } from "../config.ts";
@@ -36,8 +37,21 @@ function failure(error: unknown): ScriptResult {
   };
 }
 
-function readWorkerMessage(message: unknown): ScriptResult {
-  const { success, response, error } = Object(message);
+function parseMessage(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+export function readWorkerMessage(message: unknown): ScriptResult {
+  if (typeof message !== "string") return failure(null);
+  if (message.length > MAX_SCRIPT_MESSAGE_LENGTH) {
+    return failure("Script response is too large");
+  }
+
+  const { success, response, error } = Object(parseMessage(message));
   if (success !== true) return failure(error);
 
   const { status, headers, body } = Object(response);

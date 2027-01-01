@@ -75,6 +75,8 @@ export const MAX_REQUEST_BODY_SIZE = 1_048_576;
 /** Maximum response body size from sandbox (bytes) - 1 MB */
 export const MAX_RESPONSE_BODY_SIZE = 1_048_576;
 
+export const MAX_SCRIPT_MESSAGE_LENGTH = 2_200_000;
+
 export const MAX_SCRIPT_ERROR_LENGTH = 500;
 
 // ── Timeouts & Rate Limits ─────────────────────────────────────────

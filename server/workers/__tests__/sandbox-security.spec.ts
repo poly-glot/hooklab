@@ -39,7 +39,7 @@ function runInSandbox(script: string): Promise<any> {
   return new Promise((resolve) => {
     worker.onmessage = (e) => {
       worker.terminate();
-      resolve(e.data);
+      resolve(JSON.parse(e.data));
     };
     worker.postMessage({ script, request: TEST_REQUEST });
   });
@@ -69,7 +69,7 @@ Deno.test("Worker Security - Deno namespace is undefined", async () => {
   const result = await new Promise((resolve) => {
     worker.onmessage = (e) => {
       worker.terminate();
-      resolve(e.data);
+      resolve(JSON.parse(e.data));
     };
 
     worker.postMessage({
@@ -119,7 +119,7 @@ Deno.test("Worker Security - fetch is undefined", async () => {
   const result = await new Promise((resolve) => {
     worker.onmessage = (e) => {
       worker.terminate();
-      resolve(e.data);
+      resolve(JSON.parse(e.data));
     };
 
     worker.postMessage({
@@ -204,7 +204,7 @@ Deno.test("Worker Security - safe APIs are available", async () => {
   const result = await new Promise((resolve) => {
     worker.onmessage = (e) => {
       worker.terminate();
-      resolve(e.data);
+      resolve(JSON.parse(e.data));
     };
 
     worker.postMessage({
@@ -273,7 +273,7 @@ Deno.test("Worker Security - request object is frozen", async () => {
   const result = await new Promise((resolve) => {
     worker.onmessage = (e) => {
       worker.terminate();
-      resolve(e.data);
+      resolve(JSON.parse(e.data));
     };
 
     worker.postMessage({
@@ -330,7 +330,7 @@ Deno.test("Worker Security - script size limit enforced (bytes)", async () => {
   const result = await new Promise((resolve) => {
     worker.onmessage = (e) => {
       worker.terminate();
-      resolve(e.data);
+      resolve(JSON.parse(e.data));
     };
 
     // Create a script larger than 65KB

@@ -39,11 +39,14 @@ Containing either one needs a separate process or service for scripts.
 ### Execution Pipeline
 ```
 Worker:  Pattern Analysis -> Wrapping in IIFE -> new Function() ->
-         Promise.race (5s timer) -> postMessage back to runner
-Server:  Body Type and Size Check -> Status Clamp -> Header Sanitization
+         Promise.race (5s timer) -> One JSON string back to the runner
+Server:  Text and Length Check -> JSON.parse -> Body Type and Size Check ->
+         Status Clamp -> Header Sanitization
 ```
 
-The server treats the message from the Worker as untrusted. A script can reach the real `postMessage` and send a result of its own, so nothing the Worker says about its own output counts as a check.
+The Worker sends one JSON string of at most `MAX_SCRIPT_MESSAGE_LENGTH` characters (2,200,000, which leaves room for a 1 MB body whose quotes are all escaped). Before it runs a script it takes its own reference to `postMessage`, then deletes `postMessage` and Deno's internal operations from the global object. A script that could post an object of its own would make the server copy and walk it on the main thread, and a large one stopped every other request or exhausted the heap.
+
+The server still treats the message as untrusted: it refuses anything that is not a string within the limit before it parses it.
 
 ## Security Measures
 
