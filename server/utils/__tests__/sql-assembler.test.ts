@@ -7,7 +7,12 @@
  * `AND (...)` wrapping of where_extra.
  */
 import { assertEquals, assertStringIncludes } from "@std/assert";
-import { assembleSQL } from "../sql-assembler.ts";
+import { SYSTEM_PROMPT } from "../../services/gemini.ts";
+import {
+  assembleSQL,
+  REPORT_COLUMNS,
+  REPORT_FUNCTIONS,
+} from "../sql-assembler.ts";
 
 // ── Happy-path ────────────────────────────────────────────────────────
 
@@ -90,6 +95,128 @@ for (const condition of SELF_CONTAINED_CONDITIONS) {
 }
 
 // ── Reject: forbidden tokens in fragments ─────────────────────────────
+
+type FragmentField = "select_columns" | "where_extra" | "group_by" | "order_by";
+
+const ALLOWED_FRAGMENTS: [FragmentField, string][] = [
+  [
+    "select_columns",
+    "COUNTIF(status = 'error') * 100 / COUNT(*) AS error_rate",
+  ],
+  [
+    "select_columns",
+    "ROUND(AVG(duration_ms), 2) AS average, MAX(duration_ms) AS max",
+  ],
+  ["select_columns", "TIMESTAMP_TRUNC(execution_timestamp, HOUR) AS hour"],
+  ["select_columns", "COUNT(DISTINCT endpoint_id) AS count"],
+  ["select_columns", "CAST(response_status AS STRING) AS code"],
+  [
+    "select_columns",
+    "CASE WHEN response_status >= 500 THEN 'server' ELSE 'other' END AS kind",
+  ],
+  [
+    "select_columns",
+    "FORMAT_TIMESTAMP('%Y-%m-%d', execution_timestamp) AS day",
+  ],
+  ["select_columns", "SAFE_DIVIDE(SUM(duration_ms), COUNT(*)) AS mean"],
+  ["where_extra", "url LIKE '%select from; -- union%'"],
+  ["where_extra", "duration_ms BETWEEN 1.5 AND 2e3 AND ip IS NOT NULL"],
+  ["where_extra", "method NOT IN ('GET', 'POST')"],
+  ["where_extra", "DATE(execution_timestamp) >= DATE '2026-12-01'"],
+  [
+    "where_extra",
+    "execution_timestamp > CURRENT_TIMESTAMP() - INTERVAL 1 DAY",
+  ],
+  ["group_by", "DATE(execution_timestamp), method"],
+  ["group_by", "1, 2"],
+  ["order_by", "duration_ms DESC NULLS LAST, id"],
+];
+
+for (const [field, value] of ALLOWED_FRAGMENTS) {
+  Deno.test(`ACCEPT ${field}: ${value}`, () => {
+    const result = assembleSQL({
+      select_columns: "id",
+      explanation: "...",
+      suggestedFormat: "table",
+      [field]: value,
+    });
+
+    assertEquals(result.ok, true, JSON.stringify(result));
+  });
+}
+
+Deno.test("ACCEPT names given in the column list when grouping and ordering", () => {
+  const result = assembleSQL({
+    select_columns: "DATE(execution_timestamp) AS date, COUNT(*) AS total",
+    group_by: "date",
+    order_by: "total DESC, date",
+    explanation: "...",
+    suggestedFormat: "table",
+  });
+
+  assertEquals(result.ok, true);
+});
+
+const UNLISTED_FRAGMENTS: [FragmentField, string][] = [
+  ["select_columns", "SESSION_USER() AS who"],
+  ["select_columns", "SESSION_USER"],
+  ["select_columns", "@@project_id AS project"],
+  ["select_columns", "AI.GENERATE('hello') AS reply"],
+  ["select_columns", "other_dataset.fn(id) AS value"],
+  ["select_columns", "ERROR('stop')"],
+  ["select_columns", "email"],
+  ["select_columns", "id, *"],
+  ["select_columns", "* EXCEPT (id)"],
+  ["select_columns", "id AS UNION"],
+  ["select_columns", "id another"],
+  ["select_columns", "COUNT(*) OVER ()"],
+  ["select_columns", "`id`"],
+  ["select_columns", "id.url"],
+  ["where_extra", "1=1FROM"],
+  ["where_extra", "1=1UNION ALL"],
+  ["where_extra", "status = 'error' EXCEPT DISTINCT"],
+  ["where_extra", "status = 'error' INTERSECT DISTINCT"],
+  ["where_extra", "TRUE |> AGGREGATE COUNT(*)"],
+  ["where_extra", "TRUE || 'a'"],
+  ["where_extra", "@startTime IS NULL"],
+  ["where_extra", "id = ? OR TRUE"],
+  ["where_extra", "id AS alias"],
+  ["where_extra", "ip IN UNNEST(['a'])"],
+  ["where_extra", "EXISTS (1)"],
+  ["where_extra", "id (1)"],
+  ["where_extra", "1 - -- 1"],
+  ["where_extra", "url = 'a' 'b'"],
+  ["group_by", "ALL"],
+  ["group_by", "ROLLUP (method)"],
+  ["group_by", "method HAVING TRUE"],
+  ["order_by", "total DESC"],
+  ["order_by", "id UNION ALL"],
+];
+
+for (const [field, value] of UNLISTED_FRAGMENTS) {
+  Deno.test(`REJECT ${field}: ${value}`, () => {
+    const result = assembleSQL({
+      select_columns: "id",
+      explanation: "...",
+      suggestedFormat: "table",
+      [field]: value,
+    });
+
+    assertEquals(result.ok, false, JSON.stringify(result));
+  });
+}
+
+Deno.test("the validator and the prompt name the same columns and functions", () => {
+  const promptColumns = [...SYSTEM_PROMPT.matchAll(/^- (\w+) \([A-Z0-9]+\)/gm)]
+    .map(([, name]) => name);
+  const promptFunctions = SYSTEM_PROMPT
+    .split("## Allowed BigQuery functions")[1]
+    .split("##")[0]
+    .match(/[A-Z_]+/g);
+
+  assertEquals([...REPORT_COLUMNS].sort(), promptColumns.sort());
+  assertEquals([...REPORT_FUNCTIONS, "CASE"].sort(), promptFunctions!.sort());
+});
 
 const REJECT_CASES: {
   name: string;

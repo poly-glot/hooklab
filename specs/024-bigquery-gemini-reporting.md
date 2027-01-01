@@ -777,17 +777,27 @@ or time-window filter (backend writes them), cannot weaken them with `OR`
 or JOIN, and cannot exceed the row LIMIT.
 
 The `AND (...)` wrapper holds only while the fragment stays inside it, so
-every fragment must also be self-contained: each bracket and quote it opens
-it also closes, and no bracket closes one the server opened. Brackets inside
-quoted text do not count. Triple-quoted strings are refused so that the
-check and BigQuery always agree on where a string ends, and `#` outside
-quotes is refused because BigQuery reads it as a comment.
+every fragment is read token by token and only listed tokens pass:
 
-Fragment validation rules: each fragment is rejected if it contains
-`;`, `--`, `/*`, `*/`, `\bSELECT\b`, `\bUNION\b`, `\bJOIN\b`, `\bFROM\b`, `\bWHERE\b`,
-`\bLIMIT\b`, `hooklab.*` references, or `@userId`. `select_columns` may
-not be `*` or contain `*` in a comma-separated list. Fragments are
-length-capped at 1000 chars and must be self-contained. See `server/utils/sql-assembler.ts`.
+- columns of the executions table, and in `group_by` and `order_by` also the
+  names that `select_columns` gives with `AS`
+- the functions named in the system prompt (a test compares both lists)
+- text in single or double quotes, and numbers
+- `AND OR NOT IN LIKE BETWEEN IS`, `CASE`, `DISTINCT`, `INTERVAL`, sort order,
+  date parts and the types a `CAST` needs
+- comparison and arithmetic operators, commas and brackets that close inside
+  the fragment
+
+Anything else is refused. That covers system variables, query parameters,
+functions with a dot in the name, comments, backticks, set operators, the pipe
+operator, window functions and sub-selects, without naming any of them. Two
+values in a row are refused too, so a keyword cannot hide behind a number. The
+words inside quoted text are not checked. Fragments are length-capped at 1000
+characters. See `server/utils/sql-assembler.ts`.
+
+The list is a limit on questions as well: a percentile, for example, needs a
+function the prompt does not name. Add a function to the prompt and to
+`REPORT_FUNCTIONS` together.
 
 **Other hardening:**
 - `maximumBytesBilled` is also passed on the actual BigQuery job (not
