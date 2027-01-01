@@ -390,7 +390,7 @@ On top of the permissions:
 
 **Concurrency.** Each server instance runs at most 20 scripts at once. A webhook that arrives when every place is taken gets status 503 with `Retry-After: 3`, and is still logged. A script keeps its place until its process has ended. On one CPU an instance runs about 40 short scripts a second.
 
-**Memory.** One script can use a 64 MiB heap and about 100 MiB in all. A script that goes over stops its own process, and the server keeps answering. Only the heap limit applies on macOS.
+**Memory.** One script can use a 64 MiB heap. A script that goes over stops its own process, and the server keeps answering. Memory outside the heap, such as typed arrays, has no limit of its own. When it fills the container, the Linux kernel ends a script before the server.
 
 **Failures.** If a script fails or times out, the caller receives status 500 with `{"error":"Script execution failed"}`. The endpoint's default reply is not used. It applies only when the endpoint has no script.
 
@@ -563,7 +563,7 @@ hooklab/
 | `npm run test:watch`              | Run client tests in watch mode inside a Firestore emulator                                                       |
 | `npm run test:coverage`           | Generate a client coverage report inside a Firestore emulator                                                    |
 | `deno task test:server`           | Run the server tests that need no emulator (all server tests except `routes/__tests__/seed-fix.test.ts`)         |
-| `deno task test:server:emulator`  | Run every server test; needs a Firestore emulator on port 8080 (`npm test` uses this)                            |
+| `deno task test:server:emulator`  | Run `routes/__tests__/seed-fix.test.ts`, the one server test that needs a Firestore emulator on port 8080        |
 | `cd client && npm test`           | Run the client unit tests directly; the rules tests in that run need a Firestore emulator                        |
 | `cd client && npm run test:watch` | Run client tests in watch mode                                                                                   |
 | `cd client && npm run test:e2e`   | Run the Playwright end-to-end tests (also `test:e2e:ui` and `test:e2e:headed`)                                   |

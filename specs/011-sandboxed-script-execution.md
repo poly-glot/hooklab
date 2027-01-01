@@ -40,13 +40,14 @@ With a process per script, those scripts stop only themselves, and a place is fr
 | Limit | Value | Purpose |
 |-------|-------|---------|
 | V8 heap (`--max-old-space-size`) | 64 MiB | Objects and strings |
-| Data segment (`ulimit -d`, where allowed) | 448 MiB | Memory outside the heap, such as typed arrays. Deno itself reserves about 350 MiB and touches about 15, so a script can fill about 100 |
 | `oom_score_adj` (where allowed) | 1000 | When the container runs out of memory, the kernel ends a script and not the server |
 | `nice` | 10 | The server gets the CPU first |
 
-The data limit and `oom_score_adj` apply where the platform allows them. macOS refuses both, and the Cloud Run sandbox may too. A refusal does not stop the script: the heap limit, the missing permissions and the 10-second timeout still hold.
+`oom_score_adj` applies where the platform allows it. macOS has no such setting, and the Cloud Run sandbox may refuse it. A refusal does not stop the script: the heap limit, the missing permissions and the 10-second timeout still hold.
 
-The three memory limits work together. Twenty scripts that each fill their limit need more than a 512 MiB container has. Without `oom_score_adj` the kernel stopped the server in that test, and with it the server kept answering (measured in `denoland/deno:alpine-2.5.6`). Whether Cloud Run lets the kernel choose, or replaces the instance, has not been tested.
+Memory outside the heap, such as typed arrays, has no limit of its own. `ulimit -d` looks like one, but it counts memory that Deno reserves and never touches, and that amount depends on the processor: about 350 MiB on arm64 and over 700 MiB on amd64. A limit of 448 MiB worked on a laptop and stopped every script on amd64, which CI and Cloud Run use.
+
+Twenty scripts that each fill their memory need more than a 512 MiB container has. Without `oom_score_adj` the kernel stopped the server in that test, and with it the server kept answering (measured in `denoland/deno:alpine-2.5.6`). Whether Cloud Run lets the kernel choose, or replaces the instance, has not been tested.
 
 ### Cost
 Starting a process takes longer than starting a Worker, and throughput is higher because places are freed at once. Measured on a laptop, in the built image with 1 CPU and 512 MiB:
@@ -72,12 +73,12 @@ A script can write to stdout itself. The server treats the line as untrusted and
 ## Security Measures
 
 ### Permissions of a Script
-The process starts with no `--allow-*` flag and with `--no-prompt`, so network, files, environment, programs, FFI and system information are all denied. `--no-remote` and `--no-npm` stop it from importing code from the internet, which Deno otherwise allows from a few hosts without a permission. The server's environment variables are not passed on, apart from `PATH`.
+The process starts with no `--allow-*` flag and with `--no-prompt`, so network, files, environment, programs, FFI and system information are all denied. `--no-remote` and `--no-npm` stop it from importing code from the internet, which Deno otherwise allows from a few hosts without a permission. The server's environment variables are not passed on, apart from `PATH` and the library path.
 
 ### Permission of the Server
 The server needs `--allow-run` for exactly one file, `server/workers/run-script.sh`. The file ignores its arguments and always starts the same program with the same flags. Never allow `deno` itself: code in the server could then start Deno with every permission. The container gives the server no write permission, so it cannot change the file.
 
-`run-script.sh` sets `LD_LIBRARY_PATH` because Deno in the Alpine image needs it to start, and a program with one allowed file may not pass that variable on.
+Deno in the Alpine image needs the `LD_LIBRARY_PATH` that the image sets, and a program with one allowed file may not pass that variable on. The server sends its value as `DENO_LIBRARY_PATH`, and `run-script.sh` restores the name. On other systems the value is empty.
 
 ### No Storage Between Scripts
 Deno gives a script `caches` and `localStorage` without asking for a permission, and keeps their data in folders that every script shares. One endpoint's script could read what another had stored there, and fill the disk.

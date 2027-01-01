@@ -92,10 +92,19 @@ Deno.test("script process: a script that waits is stopped by the 5-second timer"
   });
 });
 
-Deno.test("script process: a script answers when the platform refuses the memory settings", async () => {
+Deno.test("script process: a script answers when the platform refuses the memory setting", async () => {
   const process = new Deno.Command(
     new URL("run-script-refused.sh", import.meta.url),
-    { stderr: "null", stdin: "piped", stdout: "piped" },
+    {
+      clearEnv: true,
+      env: {
+        DENO_LIBRARY_PATH: Deno.env.get("LD_LIBRARY_PATH") ?? "",
+        PATH: Deno.env.get("PATH") ?? "",
+      },
+      stderr: "null",
+      stdin: "piped",
+      stdout: "piped",
+    },
   ).spawn();
   const input = { script: "return { status: 201 };", request: TEST_REQUEST };
   await new Blob([JSON.stringify(input)]).stream().pipeTo(process.stdin);

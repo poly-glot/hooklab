@@ -102,7 +102,10 @@ function kill(process: Deno.ChildProcess): void {
 async function runInProcess(input: ScriptInput): Promise<ScriptResult> {
   const process = new Deno.Command(SCRIPT_COMMAND, {
     clearEnv: true,
-    env: { PATH: Deno.env.get("PATH") ?? "" },
+    env: {
+      DENO_LIBRARY_PATH: Deno.env.get("LD_LIBRARY_PATH") ?? "",
+      PATH: Deno.env.get("PATH") ?? "",
+    },
     stderr: "null",
     stdin: "piped",
     stdout: "piped",
