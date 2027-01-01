@@ -9,7 +9,7 @@
 
 import { Hono } from "hono";
 import { authMiddleware } from "../middleware/auth.ts";
-import { addEndpoints, draftEndpoint } from "../services/endpoint-limit.ts";
+import { changeEndpoints, draftEndpoint } from "../services/endpoint-limit.ts";
 import { type DocumentWrite, getUser } from "../services/firebase-admin.ts";
 import { fsNow } from "../utils/firestore-values.ts";
 import { checkEndpointQuota } from "../utils/quota.ts";
@@ -80,7 +80,7 @@ auth.post("/seed", authMiddleware, async (c) => {
 
   const isAnonymous = c.get("isAnonymous");
 
-  const outcome = await addEndpoints(userId, ({ ownedCount, user }) => {
+  const outcome = await changeEndpoints(userId, ({ ownedCount, user }) => {
     if (user?.seeded) return null;
 
     const { maxEndpoints } = checkEndpointQuota(ownedCount, isAnonymous);
@@ -91,7 +91,7 @@ auth.post("/seed", authMiddleware, async (c) => {
       );
 
     return {
-      endpoints: samples,
+      created: samples,
       otherWrites: samples.flatMap(sampleExecutions),
       userFields: { seeded: true },
     };
@@ -103,7 +103,7 @@ auth.post("/seed", authMiddleware, async (c) => {
 
   return c.json({
     success: true,
-    message: outcome === "added" ? "Demo data created" : "Already seeded",
+    message: outcome === "changed" ? "Demo data created" : "Already seeded",
   });
 });
 

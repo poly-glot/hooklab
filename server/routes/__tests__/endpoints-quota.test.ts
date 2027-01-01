@@ -159,3 +159,52 @@ Deno.test("a failed count of the user's endpoints refuses a new one", async () =
     assertEquals(countEndpoints(backend), 0);
   });
 });
+
+function deleteEndpoint(userId: string, id: string): Promise<Response> {
+  const claims = btoa(JSON.stringify({ sub: userId }));
+
+  return Promise.resolve(app.request(`/api/endpoints/${id}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer header.${claims}.signature` },
+  }));
+}
+
+Deno.test("deleting one endpoint many times at once counts it once", async () => {
+  await withFakeBackend({
+    "users/owner": { endpointCount: 2 },
+    ...endpointsOwnedBy("owner", 2),
+  }, async (backend) => {
+    const statuses = await statusesOf(
+      Array.from({ length: 20 }, () => deleteEndpoint("owner", "owner-0")),
+    );
+
+    assertEquals(statuses.filter((status) => status === 200).length, 1);
+    assertEquals(statuses.filter((status) => status === 404).length, 19);
+    assertEquals(backend.documents.get("users/owner")?.endpointCount, 1);
+    assertEquals(countEndpoints(backend), 1);
+  });
+});
+
+Deno.test("deleting the last endpoint never leaves a negative count", async () => {
+  await withFakeBackend({
+    "users/stale": { endpointCount: 0 },
+    ...endpointsOwnedBy("stale", 1),
+  }, async (backend) => {
+    assertEquals(await statusesOf([deleteEndpoint("stale", "stale-0")]), [200]);
+    assertEquals(backend.documents.get("users/stale")?.endpointCount, 0);
+  });
+});
+
+Deno.test("deleting another user's endpoint changes nothing", async () => {
+  await withFakeBackend({
+    "users/stranger": { endpointCount: 3 },
+    ...endpointsOwnedBy("owner", 1),
+  }, async (backend) => {
+    assertEquals(
+      await statusesOf([deleteEndpoint("stranger", "owner-0")]),
+      [404],
+    );
+    assertEquals(backend.documents.get("users/stranger")?.endpointCount, 3);
+    assertEquals(countEndpoints(backend), 1);
+  });
+});

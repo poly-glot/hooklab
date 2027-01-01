@@ -16,7 +16,8 @@ import {
 const MAX_ATTEMPTS = 10;
 
 interface EndpointPlan {
-  endpoints: FirestoreEndpoint[];
+  created?: FirestoreEndpoint[];
+  deletedId?: string;
   otherWrites?: DocumentWrite[];
   userFields?: Record<string, unknown>;
 }
@@ -61,32 +62,37 @@ function toEndpointWrite({ id, ...endpoint }: FirestoreEndpoint) {
   };
 }
 
-export async function addEndpoints(
+export async function changeEndpoints(
   userId: string,
-  plan: (state: EndpointState) => EndpointPlan | null,
-): Promise<"added" | "busy" | "refused"> {
+  plan: (
+    state: EndpointState,
+  ) => EndpointPlan | null | Promise<EndpointPlan | null>,
+): Promise<"busy" | "changed" | "refused"> {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const user = await getVersionedDocument("users", userId);
     const ownedCount = await countEndpoints(userId);
-    const planned = plan({ ownedCount, user: user?.data });
+    const planned = await plan({ ownedCount, user: user?.data });
     if (!planned) return "refused";
 
-    const added = await writeIfUnchanged(
+    const { created = [], deletedId, otherWrites = [], userFields } = planned;
+    const deletions = deletedId ? [{ collection: "endpoints", deletedId }] : [];
+    const changed = await writeIfUnchanged(
       {
         collection: "users",
         docId: userId,
         knownUpdateTime: user?.updateTime ?? null,
         data: {
-          ...planned.userFields,
-          endpointCount: ownedCount + planned.endpoints.length,
+          ...userFields,
+          endpointCount: ownedCount + created.length - deletions.length,
         },
       },
       [
-        ...planned.endpoints.map(toEndpointWrite),
-        ...planned.otherWrites ?? [],
+        ...created.map(toEndpointWrite),
+        ...deletions,
+        ...otherWrites,
       ],
     );
-    if (added) return "added";
+    if (changed) return "changed";
   }
 
   return "busy";

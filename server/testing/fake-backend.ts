@@ -11,6 +11,7 @@ export interface FakeBackend {
 interface CommitWrite {
   update: { name: string; fields: Record<string, unknown> };
   currentDocument?: { exists?: boolean; updateTime?: string };
+  delete?: string;
   updateTransforms?: {
     fieldPath: string;
     increment: { integerValue: string };
@@ -42,9 +43,10 @@ function store(
 
 function isCurrent(
   backend: FakeBackend,
-  { update, currentDocument }: CommitWrite,
+  { update, currentDocument, delete: deleted }: CommitWrite,
 ): boolean {
-  const path = documentPath(update.name);
+  const path = documentPath(deleted ?? update.name);
+  if (currentDocument?.exists) return backend.documents.has(path);
   if (currentDocument?.exists === false) return !backend.documents.has(path);
   if (!currentDocument?.updateTime) return true;
 
@@ -59,7 +61,11 @@ function commit(backend: FakeBackend, writes: CommitWrite[]): Response {
   }
 
   const writeResults = [];
-  for (const { update, updateTransforms = [] } of writes) {
+  for (const { update, updateTransforms = [], delete: deleted } of writes) {
+    if (deleted) {
+      backend.documents.delete(documentPath(deleted));
+      continue;
+    }
     const path = documentPath(update.name);
     const document: FakeDocument = {
       ...backend.documents.get(path),

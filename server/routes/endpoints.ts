@@ -11,15 +11,13 @@ import { authMiddleware } from "../middleware/auth.ts";
 import {
   deleteByQuery,
   deleteDocument,
-  deleteEndpointDoc,
   getDocument,
   getEndpoint,
   getEndpointsByUser,
   getExecutionsByEndpoint,
-  incrementFields,
   updateEndpointFields,
 } from "../services/firebase-admin.ts";
-import { addEndpoints, draftEndpoint } from "../services/endpoint-limit.ts";
+import { changeEndpoints, draftEndpoint } from "../services/endpoint-limit.ts";
 import type {
   ContextVariables,
   CreateEndpointRequest,
@@ -80,9 +78,9 @@ endpoints.post("/", async (c) => {
   const endpoint = draftEndpoint(userId, body.name.trim(), {
     script: body.script,
   });
-  const outcome = await addEndpoints(userId, ({ ownedCount }) =>
+  const outcome = await changeEndpoints(userId, ({ ownedCount }) =>
     checkEndpointQuota(ownedCount, isAnonymous).allowed
-      ? { endpoints: [endpoint] }
+      ? { created: [endpoint] }
       : null);
 
   if (outcome === "busy") {
@@ -130,17 +128,24 @@ endpoints.put("/:id", async (c) => {
 // DELETE /api/endpoints/:id — delete endpoint (ownership enforced)
 endpoints.delete("/:id", async (c) => {
   const userId = c.get("userId");
-  const endpoint = await getOwnedEndpoint(c, userId);
-  if (!endpoint) return c.json({ error: "Endpoint not found" }, 404);
+  const id = c.req.param("id");
 
-  await deleteEndpointDoc(endpoint.id);
+  const outcome = await changeEndpoints(userId, async () => {
+    const endpoint = await getEndpoint(id);
+    return endpoint?.userId === userId ? { deletedId: id } : null;
+  });
 
-  // Decrement counter and clean up executions (fire-and-forget)
-  Promise.all([
-    incrementFields("users", userId, {}, { endpointCount: -1 }),
-    deleteByQuery("executions", [{ field: "endpointId", op: "EQUAL", value: endpoint.id }]),
+  if (outcome === "busy") {
+    return c.json({ error: "Your endpoints are changing. Try again." }, 503);
+  }
+  if (outcome === "refused") {
+    return c.json({ error: "Endpoint not found" }, 404);
+  }
+
+  deleteByQuery("executions", [
+    { field: "endpointId", op: "EQUAL", value: id },
   ]).catch((err) =>
-    console.error("[Endpoints] Post-delete cleanup failed:", err),
+    console.error("[Endpoints] Post-delete cleanup failed:", err)
   );
 
   return c.json({ ok: true });

@@ -131,6 +131,11 @@ export interface DocumentWrite {
   data: Record<string, unknown>;
 }
 
+export interface DocumentDelete {
+  collection: string;
+  deletedId: string;
+}
+
 interface GuardedUpdate extends DocumentWrite {
   knownUpdateTime: string | null;
 }
@@ -145,6 +150,15 @@ function toWrite({ collection, docId, data }: DocumentWrite) {
       name: docPath(collection, docId),
       fields: objectToFields(data),
     },
+  };
+}
+
+function toWriteOrDelete(change: DocumentWrite | DocumentDelete) {
+  if ("docId" in change) return toWrite(change);
+
+  return {
+    delete: docPath(change.collection, change.deletedId),
+    currentDocument: { exists: true },
   };
 }
 
@@ -213,18 +227,19 @@ const LOST_RACE_STATUSES = new Set([
   "ABORTED",
   "ALREADY_EXISTS",
   "FAILED_PRECONDITION",
+  "NOT_FOUND",
 ]);
 
 export async function writeIfUnchanged(
   guard: GuardedUpdate,
-  writes: DocumentWrite[],
+  changes: (DocumentWrite | DocumentDelete)[],
 ): Promise<boolean> {
   const currentDocument = guard.knownUpdateTime === null
     ? { exists: false }
     : { updateTime: guard.knownUpdateTime };
   const res = await commit([
     { ...toPartialWrite(guard), currentDocument },
-    ...writes.map(toWrite),
+    ...changes.map(toWriteOrDelete),
   ]);
   if (res.ok) {
     await res.body?.cancel();
@@ -594,10 +609,6 @@ export async function updateEndpointFields(
     updatedAt: fsNow(),
   });
   return getEndpoint(endpointId);
-}
-
-export async function deleteEndpointDoc(endpointId: string): Promise<void> {
-  await deleteDocument("endpoints", endpointId);
 }
 
 // ── Execution / request log operations ──────────────────────────────
