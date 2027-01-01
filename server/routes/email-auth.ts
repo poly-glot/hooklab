@@ -57,7 +57,8 @@ emailAuth.post("/send-link", async (c) => {
   let body: { email?: string };
   try {
     body = await c.req.json();
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return c.json({ error: "Invalid email address" }, 400);
   }
 

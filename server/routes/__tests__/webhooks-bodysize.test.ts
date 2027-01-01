@@ -56,6 +56,33 @@ Deno.test("a streamed body over the limit is not read whole by the API", async (
   });
 });
 
+for (const path of ["/api/email-auth/send-link", "/api/reports/query"]) {
+  Deno.test(`${path} says a streamed body over the limit is too large`, async () => {
+    await withFakeBackend({}, async () => {
+      const claims = btoa(JSON.stringify({ sub: `sender-of-${path}` }));
+      const { body } = streamOf(2 * MAX_INCOMING_BODY_SIZE);
+      const response = await post(path, body, {
+        Authorization: `Bearer header.${claims}.signature`,
+      });
+
+      assertEquals(response.status, 413);
+      await response.body?.cancel();
+    });
+  });
+
+  Deno.test(`${path} says a body that is not JSON is invalid`, async () => {
+    await withFakeBackend({}, async () => {
+      const claims = btoa(JSON.stringify({ sub: `typo-of-${path}` }));
+      const response = await post(path, "{", {
+        Authorization: `Bearer header.${claims}.signature`,
+      });
+
+      assertEquals(response.status, 400);
+      await response.body?.cancel();
+    });
+  });
+}
+
 Deno.test("a body whose declared length is over the limit is refused", async () => {
   await withFakeBackend(ENDPOINT, async () => {
     const response = await post("/w/open", "short", {

@@ -134,7 +134,8 @@ reports.post("/query", async (c) => {
   let body: ReportQueryRequest;
   try {
     body = await c.req.json<ReportQueryRequest>();
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return c.json({ error: "Invalid request body" }, 400);
   }
 
