@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "firebase emulators:exec --project demo-webhook --only firestore \"npm run test:all\"",
-    "test:all": "cd client && npx vitest run && cd .. && deno task test:server:emulator",
+    "test:all": "cd client && npx vitest run && cd .. && deno task test:server && deno task test:server:emulator",
     "test:watch": "firebase emulators:exec --project demo-webhook --only firestore \"cd client && npx vitest\"",
     "test:coverage": "firebase emulators:exec --project demo-webhook --only firestore \"cd client && npx vitest run --coverage\"",
     "test:rules": "firebase emulators:exec --project demo-webhook --only firestore \"cd client && npx vitest run firestore.rules\"",
