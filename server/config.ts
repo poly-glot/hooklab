@@ -81,15 +81,10 @@ export const MAX_SCRIPT_ERROR_LENGTH = 500;
 
 // ── Timeouts & Rate Limits ─────────────────────────────────────────
 
-/** Script execution timeout in worker (milliseconds) - 10 seconds */
+/** Time before a script process is killed (milliseconds) - 10 seconds */
 export const SCRIPT_GLOBAL_TIMEOUT = 10_000;
 
-/** Script execution timeout inside worker (milliseconds) - 5 seconds */
-export const SCRIPT_WORKER_TIMEOUT = 5_000;
-
 export const MAX_CONCURRENT_SCRIPTS = 20;
-
-export const WORKER_SHUTDOWN_TIME = 2_500;
 
 export const SCRIPT_RETRY_AFTER_SECONDS = 3;
 

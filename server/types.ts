@@ -154,8 +154,8 @@ export interface ScriptResult {
   busy?: boolean;
 }
 
-/** Message sent to sandbox worker */
-export interface WorkerMessage {
+/** Message sent to the script process */
+export interface ScriptInput {
   /** User script code */
   script: string;
   /** Request data to pass to script */

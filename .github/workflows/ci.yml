@@ -167,7 +167,7 @@ jobs:
 
       - name: Start server in background
         run: |
-          deno run --allow-net --allow-env --allow-read --unstable-worker-options server/main.ts &
+          deno run --allow-net --allow-env --allow-read --allow-run=server/workers/run-script.sh server/main.ts &
           sleep 3
 
       - name: Run Playwright tests

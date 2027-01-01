@@ -59,7 +59,7 @@ export function ScriptReference({ onLoadExample }: ScriptReferenceProps) {
         <div>
           <h3 className={styles.scriptEditorRefHeading}>Tips</h3>
           <ul className={styles.scriptEditorTipsList}>
-            <li>Sandboxed Deno Worker (no file/network)</li>
+            <li>Separate Deno process (no file/network)</li>
             <li>Stopped after 5 seconds, or 10 if it never awaits</li>
             <li>Use <code className={styles.scriptEditorRefCodeInline}>JSON.stringify()</code> for JSON bodies</li>
             <li>Use <code className={styles.scriptEditorRefCodeInline}>JSON.parse(request.body)</code> for input</li>

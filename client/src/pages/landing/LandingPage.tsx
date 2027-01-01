@@ -260,7 +260,7 @@ export default function LandingPage() {
               icon: <Shield />,
               title: "Sandboxed Execution",
               description:
-                "Scripts run in a Deno Worker with no network, file or environment access, and are stopped after 10 seconds.",
+                "Scripts run in a separate Deno process with no network, file or environment access, and are stopped after 10 seconds.",
             },
             {
               icon: <Layers />,

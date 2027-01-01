@@ -32,7 +32,7 @@ When integrating with third-party APIs, webhooks are often a "black box" -- you 
 
 - **Create** a unique webhook endpoint in seconds.
 - **Receive** any HTTP request and inspect headers, body, query parameters, and metadata.
-- **Script** custom responses with a built-in JavaScript editor that runs in a sandboxed Deno Worker.
+- **Script** custom responses with a built-in JavaScript editor that runs in a Deno process of its own.
 - **Copy** any captured request as a cURL command or a `fetch` snippet to repeat it elsewhere.
 - **Ask** questions about your traffic in plain English with the reporting chat.
 
@@ -47,7 +47,7 @@ Whether you are prototyping a Stripe integration, debugging a GitHub webhook, or
 | **Instant endpoints**    | Create a unique URL (e.g. `https://your-domain/w/{id}`) that accepts any HTTP method         |
 | **Request inspector**    | View headers, body, query params, and response for every request; copy as cURL or `fetch`    |
 | **Scriptable responses** | Write JavaScript to return dynamic responses based on request data                           |
-| **Sandboxed execution**  | Scripts run in a Deno Worker created with every Deno permission denied                       |
+| **Sandboxed execution**  | Each script runs in its own Deno process with every permission denied                        |
 | **Real-time updates**    | A Firestore listener pushes new requests to the inspector while the endpoint is live         |
 | **Authentication**       | Anonymous guest, Google, email and password, and a passwordless email link                   |
 | **Guest mode**           | Try the platform instantly with seeded demo data -- no account required                      |
@@ -150,7 +150,7 @@ Hooklab uses a hybrid architecture: Firebase handles authentication, data storag
    - **Webhook receiver** (`/w/:endpointId`) -- catches any HTTP method, runs the endpoint's script, records the request
    - **Reporting routes** (`/api/reports/*`) -- the reporting chat
    - **Internal routes** (`/api/internal/cleanup`, `/api/internal/aggregate`) -- scheduled jobs
-5. **Sandbox Worker** -- user scripts run in a Deno Worker with every permission denied. A 5-second timer inside the Worker stops scripts that await, and the server terminates the Worker after 10 seconds.
+5. **Script process** -- each user script runs in its own Deno process with every permission denied. A 5-second timer inside it stops scripts that await, and the server kills the process after 10 seconds.
 6. **Google APIs over REST** -- the server has no Firebase Admin SDK. It calls Firestore, BigQuery, Vertex AI and Identity Toolkit directly, using an access token from the Cloud Run metadata server. Its Firestore writes use the service account, so the security rules do not apply to them.
 
 ### What happens to a webhook
@@ -303,7 +303,7 @@ Versions are the ranges declared in `server/deno.json`.
 |--------------|-----------|--------------------------------------------------------------------------|
 | Deno         | 2         | Runtime with built-in TypeScript and a permissions model (Dockerfile pins 2.5.6) |
 | Hono         | ^4        | Lightweight web framework                                                |
-| Web Workers  | Built-in  | Sandboxed script execution with every permission denied                  |
+| Deno.Command | Built-in  | Sandboxed script execution with every permission denied                  |
 | Resend       | REST API  | Sends the passwordless sign-in email                                     |
 
 ### Google Cloud and Firebase Services
@@ -366,7 +366,7 @@ The rules tests in `client/src/__tests__/firestore.rules.spec.ts` run against th
 
 ### Script Sandboxing
 
-User-defined webhook response scripts run in a Deno Worker created with seven permissions set to `false` in `server/services/script-runner.ts`:
+User-defined webhook response scripts each run in their own Deno process, started by `server/workers/run-script.sh` without any permission:
 
 | Permission            | Status  |
 |-----------------------|---------|
@@ -383,12 +383,14 @@ On top of the permissions:
 - Scripts run as a strict-mode async function. `Deno`, `fetch`, `globalThis` and ten other globals are shadowed as `undefined`. This is defence in depth, and the Deno permissions are the main boundary.
 - Scripts containing `import(`, `import` followed by whitespace, or `require(` are rejected.
 - A script is limited to 65,536 bytes. A request body passed to it is cut at 1 MiB, and a reply body over 1 MiB fails the run.
-- The Worker sends its result as one JSON string, and the server refuses anything longer than 2.2 million characters before it parses it. The status, headers, body type and body size are all checked outside the Worker.
+- The process answers with one line of JSON, and the server refuses anything longer than 2.2 million characters before it parses it. The status, headers, body type and body size are all checked in the server.
 - Reply headers are sanitised: invalid names and non-string values are dropped, and `set-cookie`, the two CORS `access-control-allow-*` headers and the headers that act on a whole origin (`alt-svc`, `clear-site-data`, `nel`, `report-to`, `service-worker-allowed`) are removed. So are the framing headers such as `content-length`, the sign-in headers such as `www-authenticate`, and `refresh`. More than 50 headers, or 16,384 characters of them, fail the run.
 
-**Timeouts.** A 5-second timer inside the Worker stops scripts that await. A script that never yields cannot be stopped by that timer, so the server also terminates the Worker after 10 seconds.
+**Timeouts.** A 5-second timer inside the process stops scripts that await. A script that never yields cannot be stopped by that timer, so the server also kills the process after 10 seconds.
 
-**Concurrency.** Each server instance runs at most 20 scripts at once. A webhook that arrives when every place is taken gets status 503 with `Retry-After: 3`, and is still logged. A script keeps its place for 2.5 seconds after it finishes, because Deno needs up to 2 seconds to stop a Worker that still has work and does not say when it has stopped. One instance therefore runs about 8 scripts a second.
+**Concurrency.** Each server instance runs at most 20 scripts at once. A webhook that arrives when every place is taken gets status 503 with `Retry-After: 3`, and is still logged. A script keeps its place until its process has ended. On one CPU an instance runs about 23 short scripts a second.
+
+**Memory.** One script can use a 64 MiB heap and about 100 MiB in all. A script that goes over stops its own process, and the server keeps answering. Only the heap limit applies on macOS.
 
 **Failures.** If a script fails or times out, the caller receives status 500 with `{"error":"Script execution failed"}`. The endpoint's default reply is not used. It applies only when the endpoint has no script.
 
@@ -424,7 +426,7 @@ Every reply under `/w/` also carries `Content-Security-Policy: sandbox`, set aft
 ## Known Limits
 
 - **A new guest account starts with new limits.** Anonymous accounts are free to create, so the guest limits hold for one account, not for one person.
-- **No per-Worker memory or CPU limit.** Deno has no such setting. Scripts are limited by size, time and the number that run at once. A script that uses up the memory stops the whole server instance, not only its own Worker.
+- **Scripts share the memory of the instance.** When many large scripts fill it, the Linux kernel ends scripts before the server. This was tested in a 512 MiB container, not on Cloud Run.
 - **The script cap is shared.** All endpoints on an instance use the same 20 places, so one busy endpoint can take them from the others.
 - **Rate limits are per server instance.** The webhook limit, the reporting spacing and the email-link limit are held in memory on each Cloud Run instance.
 - **Counters are not maintained.** Nothing increments `totalExecutions`. The dashboard card for an endpoint shows `totalExecutions`.
@@ -510,13 +512,14 @@ hooklab/
       bigquery.ts                  #   BigQuery queries and execution streaming
       gemini.ts                    #   Vertex AI calls and the reporting prompt
       report-quota.ts              #   Daily reporting quota
-      script-runner.ts             #   Sandboxed Deno Worker script execution
+      script-runner.ts             #   Starts and stops script processes
       errors.ts                    #   Error classes
     templates/
       sign-in-email.ts             #   Email link message
     utils/                         #   JWT and certificate checks, validators, sanitizers, SQL assembler, quota, CSV
     workers/
-      sandbox.worker.ts            #   Worker that runs a user script
+      run-script.sh                #   Starts a script process with its limits
+      script-process.ts            #   Runs one user script
 
   diagrams/                        # Mermaid sources and SVG renders
   specs/                           # Numbered design documents (001-024)
@@ -669,7 +672,7 @@ The `Dockerfile` runs Deno as the non-root `deno` user with limited permissions:
 - `--allow-net` -- serve HTTP requests and call Google APIs
 - `--allow-env` -- read PORT and configuration
 - `--allow-read=/app` -- load server source files only
-- `--unstable-worker-options` -- enable sandboxed Workers for script execution
+- `--allow-run=/app/server/workers/run-script.sh` -- start the process that runs a user script, and no other program
 
 ### CI/CD (GitHub Actions)
 

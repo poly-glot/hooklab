@@ -1,36 +1,10 @@
-/**
- * Sandboxed Worker for executing user-defined webhook scripts.
- *
- * SECURITY MODEL:
- * - Deno worker isolation (separate V8 isolate)
- * - ZERO permissions (no net, read, write, env, run, ffi, sys)
- * - A 5-second timer for scripts that await; a script that never yields is
- *   stopped by the parent's 10-second timeout in services/script-runner.ts
- * - No access to parent scope
- *
- * The Deno permission model is the PRIMARY security boundary.
- * The wrapper shadows Deno, fetch and similar names, but a script can still
- * reach the real global through Function('return this')(). Deno and fetch
- * exist there; every call that needs a permission throws NotCapable.
- *
- * This worker receives:
- *   { script: string, request: { method, headers, query, body, url } }
- *
- * And posts back one JSON string:
- *   { success: true, response: { status, headers, body } }
- *   or { success: false, error: string }
- */
-
-// Hardcoded constants to avoid importing config.ts, which reads env vars
-// that are blocked by the worker's sandbox permissions (env: false).
 const MAX_SCRIPT_LENGTH = 65_536;
 const MAX_SCRIPT_MESSAGE_LENGTH = 2_200_000;
-const SCRIPT_WORKER_TIMEOUT = 5_000;
+const SCRIPT_TIMEOUT = 5_000;
 
 import type {
+  ScriptInput,
   ScriptResponse,
-  ScriptResult,
-  WorkerMessage,
 } from "../types.ts";
 
 // Globals that we shadow to make intent clear (defense in depth)
@@ -52,29 +26,33 @@ const BLOCKED_GLOBALS = [
 ] as const;
 
 const stringify = JSON.stringify;
-const postToServer = self.postMessage.bind(self);
-const { internal } = Deno as unknown as { internal: symbol };
+const encoder = new TextEncoder();
+const output = Deno.stdout;
 
-Reflect.deleteProperty(self, "postMessage");
-Reflect.deleteProperty(Deno, internal);
-
-function reply(message: ScriptResult): void {
-  const text = stringify(message);
-  postToServer(
-    text.length > MAX_SCRIPT_MESSAGE_LENGTH
-      ? stringify({ success: false, error: "Script response is too large" })
-      : text,
-    [],
-  );
+function silenceConsole(): void {
+  for (const name of Object.keys(console)) {
+    Reflect.set(console, name, () => {});
+  }
 }
 
-self.onmessage = async (event: MessageEvent) => {
-  const { script, request } = event.data as WorkerMessage;
+async function reply(message: object): Promise<void> {
+  const text = stringify(message);
+  const line = encoder.encode(
+    (text.length > MAX_SCRIPT_MESSAGE_LENGTH
+      ? stringify({ success: false, error: "Script response is too large" })
+      : text) + "\n",
+  );
 
+  for (let sent = 0; sent < line.length;) {
+    sent += await output.write(line.subarray(sent));
+  }
+}
+
+async function answer({ script, request }: ScriptInput): Promise<void> {
   try {
     // ── Step 1: Size Validation ─────────────────────────────────────
     if (typeof script !== "string") {
-      reply({
+      await reply({
         success: false,
         error: "Script must be a string",
       });
@@ -84,7 +62,7 @@ self.onmessage = async (event: MessageEvent) => {
     // Validate byte size (not character count) to prevent Unicode DoS
     const scriptBytes = new TextEncoder().encode(script).length;
     if (scriptBytes > MAX_SCRIPT_LENGTH) {
-      reply({
+      await reply({
         success: false,
         error: `Script too large (${scriptBytes} bytes, max ${MAX_SCRIPT_LENGTH} bytes)`,
       });
@@ -102,7 +80,7 @@ self.onmessage = async (event: MessageEvent) => {
 
     for (const pattern of dangerousPatterns) {
       if (pattern.test(script)) {
-        reply({
+        await reply({
           success: false,
           error: `Script contains blocked pattern: ${pattern.source}`,
         });
@@ -129,8 +107,7 @@ self.onmessage = async (event: MessageEvent) => {
 
     // Execute with timeout
     // Note: Using Function constructor here, but it's safe because:
-    // - Deno worker has ZERO permissions (no Deno, fetch, fs, etc.)
-    // - Worker is isolated from parent scope
+    // - This process has ZERO permissions (no network, files, env, etc.)
     // - Timeout enforcement prevents infinite loops
     const handler = new Function("request", wrappedScript);
     const result: ScriptResponse = await Promise.race([
@@ -140,10 +117,10 @@ self.onmessage = async (event: MessageEvent) => {
           () =>
             reject(
               new Error(
-                `Script execution timed out (${SCRIPT_WORKER_TIMEOUT / 1000}s)`
+                `Script execution timed out (${SCRIPT_TIMEOUT / 1000}s)`
               )
             ),
-          SCRIPT_WORKER_TIMEOUT
+          SCRIPT_TIMEOUT
         )
       ),
     ]);
@@ -152,7 +129,7 @@ self.onmessage = async (event: MessageEvent) => {
       ? result.body
       : JSON.stringify(result ?? { ok: true });
 
-    reply({
+    await reply({
       success: true,
       response: {
         status: result?.status,
@@ -165,9 +142,13 @@ self.onmessage = async (event: MessageEvent) => {
     const message = error instanceof Error
       ? error.message.slice(0, 500)
       : "Unknown script error";
-    reply({
+    await reply({
       success: false,
       error: message,
     });
   }
-};
+}
+
+const input: ScriptInput = await new Response(Deno.stdin.readable).json();
+silenceConsole();
+await answer(input);

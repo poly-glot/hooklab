@@ -8,7 +8,7 @@ WORKDIR /app
 COPY deno.json deno.lock* ./
 COPY server/ ./server/
 
-RUN deno install --entrypoint server/main.ts server/workers/sandbox.worker.ts \
+RUN deno install --entrypoint server/main.ts \
   && chown -R root:root /deno-dir
 
 # Cloud Run injects PORT (default 8080)
@@ -21,5 +21,5 @@ CMD ["deno", "run", \
      "--allow-net", \
      "--allow-env", \
      "--allow-read=/app", \
-     "--unstable-worker-options", \
+     "--allow-run=/app/server/workers/run-script.sh", \
      "server/main.ts"]

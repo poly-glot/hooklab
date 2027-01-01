@@ -1,7 +1,7 @@
 {
   "tasks": {
     "dev": "deno task dev:server & deno task dev:client",
-    "dev:server": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno run --watch --unstable-worker-options --allow-net --allow-read --allow-env server/main.ts",
+    "dev:server": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno run --watch --allow-net --allow-read --allow-env --allow-run=server/workers/run-script.sh server/main.ts",
     "dev:client": "cd client && npx vite --host",
     "build": "cd client && npx vite build",
     "preview": "cd client && npx vite preview",
@@ -9,7 +9,7 @@
     "check": "cd server && deno check --all main.ts",
     "lint": "cd server && deno lint",
     "fmt": "cd server && deno fmt --check",
-    "test:server": "cd server && FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno test --no-check --unstable-worker-options --allow-net --allow-read --allow-env --ignore=routes/__tests__/seed-fix.test.ts",
-    "test:server:emulator": "cd server && FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno test --no-check --unstable-worker-options --allow-net --allow-read --allow-env"
+    "test:server": "cd server && FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno test --no-check --allow-net --allow-read --allow-env --allow-run=workers/run-script.sh --ignore=routes/__tests__/seed-fix.test.ts",
+    "test:server:emulator": "cd server && FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 deno test --no-check --allow-net --allow-read --allow-env --allow-run=workers/run-script.sh"
   }
 }

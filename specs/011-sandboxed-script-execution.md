@@ -4,7 +4,7 @@
 Sandboxed Script Execution Engine
 
 ## Description
-A secure execution environment for user-defined JavaScript scripts using Deno Workers with zero permissions. Scripts are analyzed for dangerous patterns, wrapped in a strict-mode IIFE with blocked globals, executed with dual timeout layers, and have their output validated and sanitized before being returned as HTTP responses.
+A secure execution environment for user-defined JavaScript scripts in which every script runs in its own Deno process with no permissions. Scripts are analyzed for dangerous patterns, wrapped in a strict-mode IIFE with blocked globals, executed with dual timeout layers, and have their output validated and sanitized before being returned as HTTP responses.
 
 ## User Stories
 - As a platform operator, I want user scripts to run in a sandbox with no file, network, or system access, so that the platform is secure.
@@ -13,50 +13,71 @@ A secure execution environment for user-defined JavaScript scripts using Deno Wo
 - As a developer, I want meaningful error messages when my script fails, so that I can debug issues.
 
 ## Components Involved
-- `server/services/script-runner.ts` -- Worker lifecycle management, outer 10s timeout, output validation
-- `server/workers/sandbox.worker.ts` -- Script analysis, wrapping, execution
+- `server/services/script-runner.ts` -- Process lifecycle, outer 10s timeout, output validation
+- `server/workers/run-script.sh` -- Starts the process with its flags and memory limits
+- `server/workers/script-process.ts` -- Script analysis, wrapping, execution
 - `server/utils/sanitizers.ts` -- Status and header rules, applied by the script runner
 
 ## Architecture
 
 ### Two-Layer Timeout
-1. **Inner timeout** (5 seconds): `Promise.race` inside the worker between script execution and a setTimeout rejection
-2. **Outer timeout** (10 seconds): In script-runner.ts, a setTimeout that forcibly terminates the worker
+1. **Inner timeout** (5 seconds): `Promise.race` inside the script process between script execution and a setTimeout rejection
+2. **Outer timeout** (10 seconds): In script-runner.ts, a setTimeout that kills the process with SIGKILL
 
-The outer timeout is the one that always holds. `terminate()` returns at once, but Deno waits about 2 seconds before it stops a script that never yields (measured on Deno 2.5.6), and the script uses CPU until then.
+The outer timeout is the one that always holds. A script cannot catch SIGKILL, so an endless loop stops at once.
+
+### Why a Process and Not a Worker
+A Worker shares a process with the server. One script that filled the heap, or that reached a `node:` module and aborted, stopped the whole server with it. Deno also gives no event for a Worker that has really stopped, so each place had to stay taken for 2.5 seconds after its script had finished.
+
+With a process per script, those scripts stop only themselves, and a place is free as soon as the process has ended.
 
 ### Concurrency Cap
-`MAX_CONCURRENT_SCRIPTS` (20) limits the Workers on one server instance. Past the cap, `runScript` starts no Worker and returns `busy: true`, and the webhook replies with 503 and `Retry-After: 3`. The cap is shared by every endpoint on the instance.
+`MAX_CONCURRENT_SCRIPTS` (20) limits the script processes on one server instance. Past the cap, `runScript` starts nothing and returns `busy: true`, and the webhook replies with 503 and `Retry-After: 3`. The cap is shared by every endpoint on the instance.
 
-Every Worker is terminated as soon as it replies, fails or times out, and keeps its place for `WORKER_SHUTDOWN_TIME` (2.5 seconds) after that. A script can return at once and leave a timer that loops, and Deno has no event for a Worker that has really stopped, so the server cannot tell which Workers are still busy. The cost is throughput: one instance runs about 8 scripts a second.
+### Limits on One Process
+`run-script.sh` sets them before it starts Deno:
 
-### What Deno Cannot Limit
-- **Memory.** `deno.permissions` has no heap setting, and a Worker shares the process with the server. When a script exhausts the V8 heap, the whole process exits (measured on Deno 2.5.6, exit code 133) and `onerror` never runs. Every request on that instance fails until Cloud Run replaces it.
-- **CPU.** A Worker can use a full core until it is stopped. A script can also start Workers of its own, which hold no place in the cap. They have no more permissions than the script, and they stop when it does (measured on Deno 2.5.6: four looping ones stopped within 2.5 seconds).
+| Limit | Value | Purpose |
+|-------|-------|---------|
+| V8 heap (`--max-old-space-size`) | 64 MiB | Objects and strings |
+| Data segment (`ulimit -d`, Linux only) | 448 MiB | Memory outside the heap, such as typed arrays. Deno itself reserves about 350 MiB and touches about 15, so a script can fill about 100 |
+| `oom_score_adj` (Linux only) | 1000 | When the container runs out of memory, the kernel ends a script and not the server |
+| `nice` | 10 | The server gets the CPU first |
 
-Both are known limits. The follow-up is to run scripts in a separate process or service with its own memory and CPU limits, so that a script can only take down the place it runs in.
+macOS refuses a data limit, so a script run in local development has only the heap limit.
+
+The three memory limits work together. Twenty scripts that each fill their limit need more than a 512 MiB container has. Without `oom_score_adj` the kernel stopped the server in that test, and with it the server kept answering (measured in `denoland/deno:alpine-2.5.6`). Whether Cloud Run lets the kernel choose, or replaces the instance, has not been tested.
+
+### Cost
+Starting a process takes longer than starting a Worker, and throughput is higher because places are freed at once. Measured on 1 CPU and 512 MiB in the production image, on a busy laptop:
+
+| | Worker | Process |
+|---|---|---|
+| Median of 100 runs | 23 ms | 42 ms |
+| p95 | 69 ms | 82 ms |
+| Scripts a second | 8 | 23 |
 
 ### Execution Pipeline
 ```
-Worker:  Pattern Analysis -> Wrapping in IIFE -> new Function() ->
-         Promise.race (5s timer) -> One JSON string back to the runner
+Script:  Pattern Analysis -> Wrapping in IIFE -> new Function() ->
+         Promise.race (5s timer) -> One line of JSON on stdout
 Server:  Text and Length Check -> JSON.parse -> Body Type and Size Check ->
          Status Clamp -> Header Sanitization
 ```
 
-The Worker sends one JSON string of at most `MAX_SCRIPT_MESSAGE_LENGTH` characters (2,200,000, which leaves room for a 1 MB body whose quotes are all escaped). Before it runs a script it takes its own reference to `postMessage`, then deletes `postMessage` and Deno's internal operations from the global object. A script that could post an object of its own would make the server copy and walk it on the main thread, and a large one stopped every other request or exhausted the heap.
+The server sends the script and the request as JSON on stdin. The process answers with one line of JSON of at most `MAX_SCRIPT_MESSAGE_LENGTH` characters (2,200,000, which leaves room for a 1 MB body whose quotes are all escaped). The server reads up to the first line end or that limit, then kills the process. Console output is switched off, so that it cannot mix with the reply.
 
-The server still treats the message as untrusted: it refuses anything that is not a string within the limit before it parses it.
+A script can write to stdout itself. The server treats the line as untrusted and applies the same checks, so the script gains nothing that its own return value would not give it.
 
 ## Security Measures
 
-### Deno Worker Permissions (all denied)
-```typescript
-{
-  net: false, read: false, write: false, env: false,
-  run: false, ffi: false, sys: false
-}
-```
+### Permissions of a Script
+The process starts with no `--allow-*` flag and with `--no-prompt`, so network, files, environment, programs, FFI and system information are all denied. `--no-remote` and `--no-npm` stop it from importing code from the internet, which Deno otherwise allows from a few hosts without a permission. The server's environment variables are not passed on, apart from `DENO_DIR`, `HOME` and `PATH`.
+
+### Permission of the Server
+The server needs `--allow-run` for exactly one file, `server/workers/run-script.sh`. The file ignores its arguments and always starts the same program with the same flags. Never allow `deno` itself: code in the server could then start Deno with every permission. The container gives the server no write permission, so it cannot change the file.
+
+`run-script.sh` sets `LD_LIBRARY_PATH` because Deno in the Alpine image needs it to start, and a program with one allowed file may not pass that variable on.
 
 ### No Storage Between Scripts
 Deno gives a script `caches` without asking for a permission, and keeps its data in a folder that every script shares. One endpoint's script could read what another had stored there, and fill the disk.
@@ -99,18 +120,16 @@ See [003 - Script Editor](003-script-editor.md) for ScriptRequest and ScriptResp
 - The request object is frozen (`Object.freeze`) before passing to the script
 - If the script returns no body, `JSON.stringify(result)` is used as fallback
 - If headers returned by the script are invalid (non-object, non-string values), the default `Content-Type: application/json` is used
-- An uncaught error in the Worker is returned as `{ success: false, error }`. Running out of memory is not caught; see "What Deno Cannot Limit"
-- The worker is always terminated after execution (success, failure, or timeout)
+- A process that ends without a reply is returned as `{ success: false, error: "Script execution error" }`
+- The process is always killed after execution (success, failure, or timeout)
 
 ## Dependencies
-- Deno runtime with Worker support
-- `--unstable-worker-options` flag for Deno permission sandboxing
+- `deno` on the `PATH`, and a POSIX shell
+- `--allow-run=server/workers/run-script.sh` for the server
 
 ## Current Status
 **Implemented** -- Fully functional with dual timeout layers, a concurrency cap, and output sanitization on the server.
 
 ## Technical Notes
-- The Dockerfile runs Deno with `--unstable-worker-options` to enable per-worker permission configuration.
 - `new Function("request", wrappedScript)` is used for dynamic code evaluation. This is intentional and the only way to execute user scripts without `eval`.
-- The worker is created fresh for each script execution (no pooling), which has a cold-start cost. With no store to write to, no script sees what an earlier one left behind.
-- The `@ts-ignore` comment on the worker creation options acknowledges that `deno.permissions` is a Deno-specific extension not in the standard Worker API types.
+- Each script gets a new process (no pooling), so no script sees what an earlier one left behind.

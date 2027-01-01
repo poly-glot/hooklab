@@ -1,8 +1,8 @@
 /**
  * Tests for the script runner service.
  *
- * Tests script execution in the sandboxed Deno Worker.
- * Requires --allow-net --allow-env --allow-read --unstable-worker-options flags.
+ * Tests script execution in a process without permissions.
+ * Requires --allow-run=workers/run-script.sh.
  *
  * Table-driven where possible. Each execution test is
  * [label, script, assertFn(result)].
@@ -12,10 +12,9 @@ import { assertEquals } from "@std/assert";
 import {
   MAX_CONCURRENT_SCRIPTS,
   MAX_SCRIPT_MESSAGE_LENGTH,
-  WORKER_SHUTDOWN_TIME,
 } from "../../config.ts";
 import {
-  readWorkerMessage,
+  readScriptMessage,
   runScript as runScriptOnce,
 } from "../script-runner.ts";
 import type { ScriptRequest, ScriptResult } from "../../types.ts";
@@ -43,7 +42,7 @@ const BASE_REQUEST: ScriptRequest = {
   url: "http://localhost/w/test",
 };
 
-// ── Input validation (no worker spawned) ────────────────────────────
+// ── Input validation (no process started) ────────────────────────────
 
 const inputValidationCases: [string, string | null, boolean, string?][] = [
   // [label, script, expectSuccess, errorContains?]
@@ -255,7 +254,7 @@ const sanitizationCases: [string, string, (r: ScriptResult) => void][] = [
     "return { status: 200, body: {key: 'val'} };",
     (r) => {
       assertEquals(r.success, true);
-      // non-string body → the worker JSON.stringifies the full result
+      // non-string body → the script process JSON.stringifies the full result
       const parsed = JSON.parse(r.response!.body);
       assertEquals(typeof parsed, "object");
     },
@@ -269,36 +268,37 @@ for (const [label, script, assertFn] of sanitizationCases) {
   });
 }
 
-const LARGE_ARRAY_REPLY = `{ success: true, response: {
-  status: 200,
-  headers: new Uint8Array(5_000_000),
-  body: "forged",
-} }`;
+const WRITE_TO_OUTPUT = `const real = Function("return this")();
+  const write = (text) => real.Deno.stdout.writeSync(new TextEncoder().encode(text));`;
 
-const channelCases: [string, string][] = [
-  ["postMessage on the real global", "real.postMessage(reply);"],
-  [
-    "the runtime's internal operations",
-    `const { ops, serialize } = real.Deno[real.Deno.internal].core;
-     ops.op_worker_post_message({ data: serialize(reply), transferables: [] });`,
-  ],
-];
+Deno.test("runScript: a line a script writes itself is cleaned like any reply", async () => {
+  const result = await runScript(
+    `${WRITE_TO_OUTPUT}
+     write(JSON.stringify({ success: true, response: {
+       status: 99999,
+       headers: { "Set-Cookie": "a=1", "X-Ok": "yes" },
+       body: "own line",
+     } }) + "\\n");
+     while (true) {}`,
+    BASE_REQUEST,
+  );
 
-for (const [label, send] of channelCases) {
-  Deno.test(`runScript: a script cannot reply through ${label}`, async () => {
-    const result = await runScript(
-      `const real = Function("return this")();
-       const reply = ${LARGE_ARRAY_REPLY};
-       ${send}
-       return {};`,
-      BASE_REQUEST,
-    );
-
-    assertEquals(result.success, false);
+  assertEquals(result, {
+    success: true,
+    response: { status: 599, headers: { "X-Ok": "yes" }, body: "own line" },
   });
-}
+});
 
-Deno.test("runScript: a reply over the message limit is refused by the Worker", async () => {
+Deno.test("runScript: output without an end is cut at the message limit", async () => {
+  const result = await runScript(
+    `${WRITE_TO_OUTPUT} while (true) write("x".repeat(65536));`,
+    BASE_REQUEST,
+  );
+
+  assertEquals(result.error, "Script response is too large");
+});
+
+Deno.test("runScript: a reply over the message limit is refused by the script process", async () => {
   const result = await runScript(
     `return { headers: { "X-Large": "x".repeat(3_000_000) }, body: "ok" };`,
     BASE_REQUEST,
@@ -310,12 +310,8 @@ Deno.test("runScript: a reply over the message limit is refused by the Worker", 
   });
 });
 
-const workerMessageCases: [string, unknown, (r: ScriptResult) => void][] = [
-  [
-    "an object instead of text fails the run",
-    { success: true, response: { body: "ok" } },
-    (r) => assertEquals(r.success, false),
-  ],
+const scriptMessageCases: [string, string, (r: ScriptResult) => void][] = [
+  ["an empty reply fails the run", "", (r) => assertEquals(r.success, false)],
   [
     "text over the limit fails the run before it is parsed",
     "x".repeat(MAX_SCRIPT_MESSAGE_LENGTH + 1),
@@ -379,9 +375,9 @@ const workerMessageCases: [string, unknown, (r: ScriptResult) => void][] = [
   ],
 ];
 
-for (const [label, message, assertFn] of workerMessageCases) {
-  Deno.test(`readWorkerMessage: ${label}`, () => {
-    assertFn(readWorkerMessage(message));
+for (const [label, message, assertFn] of scriptMessageCases) {
+  Deno.test(`readScriptMessage: ${label}`, () => {
+    assertFn(readScriptMessage(message));
   });
 }
 
@@ -444,32 +440,21 @@ function countBusy(results: ScriptResult[]): number {
 }
 
 Deno.test("runScript: scripts over the concurrency cap are refused, then accepted again", async () => {
-  await delay(WORKER_SHUTDOWN_TIME);
   const results = await runMany(MAX_CONCURRENT_SCRIPTS + 3, "return {};");
 
   assertEquals(results.filter((r) => r.success).length, MAX_CONCURRENT_SCRIPTS);
   assertEquals(countBusy(results), 3);
-
-  await delay(WORKER_SHUTDOWN_TIME);
-  assertEquals(countBusy(await runMany(1, "return {};")), 0);
-});
-
-Deno.test("runScript: a script that loops after it returns keeps its place", async () => {
-  await delay(WORKER_SHUTDOWN_TIME);
-  const looping = await runMany(
-    MAX_CONCURRENT_SCRIPTS,
-    "setTimeout(() => { while (true) {} }, 0); return {};",
+  assertEquals(
+    countBusy(await runMany(MAX_CONCURRENT_SCRIPTS, "return {};")),
+    0,
   );
-
-  assertEquals(countBusy(looping), 0);
-  assertEquals(countBusy(await runMany(5, "return {};")), 5);
 });
 
-Deno.test("runScript: a loop that never yields is stopped by the 10-second timeout", async () => {
-  await delay(WORKER_SHUTDOWN_TIME);
+Deno.test("runScript: a loop that never yields is killed by the 10-second timeout", async () => {
   const result = await runScript("while (true) {}", BASE_REQUEST);
 
-  assertEquals(result.success, false);
-  assertEquals(result.error?.includes("timed out (10s limit)"), true);
-  assertEquals(countBusy(await runMany(MAX_CONCURRENT_SCRIPTS, "return {};")), 1);
+  assertEquals(result, {
+    success: false,
+    error: "Script execution timed out (10s limit)",
+  });
 });

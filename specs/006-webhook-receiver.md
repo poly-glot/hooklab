@@ -14,8 +14,8 @@ A public HTTP endpoint that accepts incoming webhook requests on any HTTP method
 
 ## Components Involved
 - `server/routes/webhooks.ts` -- Catch-all route handler for `ANY /w/:endpointId`
-- `server/services/script-runner.ts` -- Spawns sandboxed worker for script execution
-- `server/workers/sandbox.worker.ts` -- Executes user script in isolation
+- `server/services/script-runner.ts` -- Starts a process for each script
+- `server/workers/script-process.ts` -- Executes user script in isolation
 - `server/services/store.ts` -- Logs request to in-memory store
 - `functions/src/index.ts` -- `recordExecution` callable (Firebase mode)
 - `firebase.json` -- Rewrites `/w/**` to Cloud Run service
@@ -46,7 +46,7 @@ A public HTTP endpoint that accepts incoming webhook requests on any HTTP method
 2. Look up endpoint in store; return 404 if not found
 3. Collect request data: method, URL, headers, query params, body, IP
 4. Check if endpoint has a non-empty script:
-   - **If script exists**: Execute via `runScript()` in sandboxed worker
+   - **If script exists**: Execute via `runScript()` in a separate process
      - On success: Use script's returned status, headers, body
      - On failure: Return 500 with `{"error":"Script execution failed"}`
      - When 20 scripts already run on the instance: Return 503 with `Retry-After: 3`
