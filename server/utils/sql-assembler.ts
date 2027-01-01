@@ -285,10 +285,10 @@ export function assembleSQL(fragments: GeminiSQLFragments): AssembleResult {
   ];
   errors.push(...checks.filter((error) => error !== null));
 
-  // limit: clamp to bounds. Coerce via Number() so a numeric-string
+  // limit: clamp to bounds. Parse as text so a numeric-string
   // like "50" is honoured (some small models emit JSON with stringified
   // numbers). Falls back to REPORT_MAX_ROWS for null/undefined/NaN.
-  const n = Number(fragments.limit);
+  const n = Number.parseFloat(String(fragments.limit));
   const requested = Number.isFinite(n) ? Math.floor(n) : REPORT_MAX_ROWS;
   const limit = Math.max(1, Math.min(requested, REPORT_MAX_ROWS));
 

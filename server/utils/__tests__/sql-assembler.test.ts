@@ -510,6 +510,19 @@ Deno.test("LIMIT defaults to REPORT_MAX_ROWS when missing", () => {
   assertStringIncludes(r.sql!, "LIMIT 1000");
 });
 
+for (const limit of [null, ""]) {
+  Deno.test(`LIMIT defaults to REPORT_MAX_ROWS for ${JSON.stringify(limit)}`, () => {
+    const result = assembleSQL({
+      select_columns: "id",
+      limit: limit as unknown as number,
+      explanation: "...",
+      suggestedFormat: "table",
+    });
+
+    assertEquals(result.ok && result.sql.endsWith(" LIMIT 1000"), true);
+  });
+}
+
 Deno.test("LIMIT 0 / negative coerced to ≥ 1", () => {
   const r = assembleSQL({
     select_columns: "id",
