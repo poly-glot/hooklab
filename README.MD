@@ -388,7 +388,7 @@ On top of the permissions:
 
 **Timeouts.** A 5-second timer inside the process stops scripts that await. A script that never yields cannot be stopped by that timer, so the server also kills the process after 10 seconds.
 
-**Concurrency.** Each server instance runs at most 20 scripts at once. A webhook that arrives when every place is taken gets status 503 with `Retry-After: 3`, and is still logged. A script keeps its place until its process has ended. On one CPU an instance runs about 23 short scripts a second.
+**Concurrency.** Each server instance runs at most 20 scripts at once. A webhook that arrives when every place is taken gets status 503 with `Retry-After: 3`, and is still logged. A script keeps its place until its process has ended. On one CPU an instance runs about 40 short scripts a second.
 
 **Memory.** One script can use a 64 MiB heap and about 100 MiB in all. A script that goes over stops its own process, and the server keeps answering. Only the heap limit applies on macOS.
 

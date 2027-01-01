@@ -22,7 +22,6 @@ import {
 } from "../utils/sanitizers.ts";
 
 const SCRIPT_COMMAND = new URL("../workers/run-script.sh", import.meta.url);
-const INHERITED_VARIABLES = ["DENO_DIR", "HOME", "PATH"];
 
 let runningScripts = 0;
 
@@ -77,15 +76,6 @@ export function readScriptMessage(message: string): ScriptResult {
   };
 }
 
-function inheritedEnvironment(): Record<string, string> {
-  return Object.fromEntries(
-    INHERITED_VARIABLES.flatMap((name) => {
-      const value = Deno.env.get(name);
-      return value === undefined ? [] : [[name, value]];
-    }),
-  );
-}
-
 async function readFirstLine(
   stream: ReadableStream<Uint8Array>,
 ): Promise<string> {
@@ -112,7 +102,7 @@ function kill(process: Deno.ChildProcess): void {
 async function runInProcess(input: ScriptInput): Promise<ScriptResult> {
   const process = new Deno.Command(SCRIPT_COMMAND, {
     clearEnv: true,
-    env: inheritedEnvironment(),
+    env: { PATH: Deno.env.get("PATH") ?? "" },
     stderr: "null",
     stdin: "piped",
     stdout: "piped",

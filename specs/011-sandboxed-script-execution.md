@@ -49,13 +49,13 @@ macOS refuses a data limit, so a script run in local development has only the he
 The three memory limits work together. Twenty scripts that each fill their limit need more than a 512 MiB container has. Without `oom_score_adj` the kernel stopped the server in that test, and with it the server kept answering (measured in `denoland/deno:alpine-2.5.6`). Whether Cloud Run lets the kernel choose, or replaces the instance, has not been tested.
 
 ### Cost
-Starting a process takes longer than starting a Worker, and throughput is higher because places are freed at once. Measured on 1 CPU and 512 MiB in the production image, on a busy laptop:
+Starting a process takes longer than starting a Worker, and throughput is higher because places are freed at once. Measured on a laptop, in the built image with 1 CPU and 512 MiB:
 
 | | Worker | Process |
 |---|---|---|
-| Median of 100 runs | 23 ms | 42 ms |
-| p95 | 69 ms | 82 ms |
-| Scripts a second | 8 | 23 |
+| Median of 100 runs | 15 ms | 20 ms |
+| p95 | 24 ms | 25 ms |
+| Scripts a second | 8 | 42 to 46 |
 
 ### Execution Pipeline
 ```
@@ -72,7 +72,7 @@ A script can write to stdout itself. The server treats the line as untrusted and
 ## Security Measures
 
 ### Permissions of a Script
-The process starts with no `--allow-*` flag and with `--no-prompt`, so network, files, environment, programs, FFI and system information are all denied. `--no-remote` and `--no-npm` stop it from importing code from the internet, which Deno otherwise allows from a few hosts without a permission. The server's environment variables are not passed on, apart from `DENO_DIR`, `HOME` and `PATH`.
+The process starts with no `--allow-*` flag and with `--no-prompt`, so network, files, environment, programs, FFI and system information are all denied. `--no-remote` and `--no-npm` stop it from importing code from the internet, which Deno otherwise allows from a few hosts without a permission. The server's environment variables are not passed on, apart from `PATH`.
 
 ### Permission of the Server
 The server needs `--allow-run` for exactly one file, `server/workers/run-script.sh`. The file ignores its arguments and always starts the same program with the same flags. Never allow `deno` itself: code in the server could then start Deno with every permission. The container gives the server no write permission, so it cannot change the file.
@@ -80,11 +80,11 @@ The server needs `--allow-run` for exactly one file, `server/workers/run-script.
 `run-script.sh` sets `LD_LIBRARY_PATH` because Deno in the Alpine image needs it to start, and a program with one allowed file may not pass that variable on.
 
 ### No Storage Between Scripts
-Deno gives a script `caches` without asking for a permission, and keeps its data in a folder that every script shares. One endpoint's script could read what another had stored there, and fill the disk.
+Deno gives a script `caches` and `localStorage` without asking for a permission, and keeps their data in folders that every script shares. One endpoint's script could read what another had stored there, and fill the disk.
 
-`script-runner.ts` points `TMPDIR` at a path that cannot exist, so opening a cache fails. Removing `caches` from the global object is not enough: a script can rebuild the object from `CacheStorage.prototype`, or start a nested Worker, which has a fresh global object. `localStorage`, `sessionStorage`, `indexedDB` and `Deno.openKv` do not exist in a Worker.
+`run-script.sh` points `TMPDIR` and `DENO_DIR` at a path that cannot exist, so opening either store fails. Deno has no flag that turns them off. Removing them from the global object is not enough: a script can rebuild `caches` from `CacheStorage.prototype`, or start a nested Worker, which has a fresh global object. `sessionStorage` lives in the memory of the process and ends with it. `indexedDB` and `Deno.openKv` do not exist.
 
-Deno also saves the compiled form of a TypeScript module that a script imports from a `data:` address. No script can read it back, but it takes space. In the image, `/deno-dir` belongs to root and the server runs as `deno`, so nothing is saved. In local development these files still go to the Deno cache.
+`DENO_DIR` also holds the compiled form of each TypeScript module, including one that a script imports from a `data:` address. `DENO_EMIT_CACHE_MODE=disable` tells Deno not to save it. Without that setting Deno retries the missing folder, and each script starts about 155 ms later. Deno compiles `script-process.ts` again for each script, which makes no measurable difference.
 
 ### Source Code Analysis (blocked patterns)
 | Pattern | Reason |
@@ -132,4 +132,4 @@ See [003 - Script Editor](003-script-editor.md) for ScriptRequest and ScriptResp
 
 ## Technical Notes
 - `new Function("request", wrappedScript)` is used for dynamic code evaluation. This is intentional and the only way to execute user scripts without `eval`.
-- Each script gets a new process (no pooling), so no script sees what an earlier one left behind.
+- Each script gets a new process (no pooling) and has no store to write to, so no script sees what an earlier one left behind.
