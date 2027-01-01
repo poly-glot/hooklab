@@ -4,7 +4,7 @@
 Script Editor for Programmable Webhook Responses
 
 ## Description
-An in-browser code editor that allows users to write JavaScript scripts executed on every incoming webhook request. Scripts receive a request object and return a custom response object (status, headers, body). Scripts are executed in a sandboxed Deno Worker with zero permissions for security. The editor includes line numbers, tab support, save/reset/test actions, a collapsible API reference, and example script loading.
+An in-browser code editor that allows users to write JavaScript scripts executed on every incoming webhook request. Scripts receive a request object and return a custom response object (status, headers, body). Scripts are executed in a separate Deno process with zero permissions for security. The editor includes line numbers, tab support, save/reset/test actions, a collapsible API reference, and example script loading.
 
 ## User Stories
 - As a developer, I want to write custom JavaScript that executes on incoming webhook requests, so that I can transform, validate, or route webhooks dynamically.
@@ -16,8 +16,8 @@ An in-browser code editor that allows users to write JavaScript scripts executed
 ## Components Involved
 - `client/src/pages/dashboard/ScriptEditor.tsx` -- Full editor UI component
 - `client/src/lib/firestore.ts` -- `updateEndpoint` for persisting scripts
-- `server/services/script-runner.ts` -- Worker spawner with timeout management
-- `server/workers/sandbox.worker.ts` -- Sandboxed execution environment
+- `server/services/script-runner.ts` -- Starts the script process and stops it in time
+- `server/workers/script-process.ts` -- Sandboxed execution environment
 - `server/routes/webhooks.ts` -- Invokes script-runner when processing incoming webhooks
 
 ## Data Model
@@ -36,7 +36,7 @@ interface ScriptRequest {
 ### Script Output (Response Object)
 ```typescript
 interface ScriptResponse {
-  status: number;         // HTTP status code (100-599)
+  status: number;         // HTTP status code (200-599)
   headers: Record<string, string>;  // Response headers
   body: string;           // Response body
 }
@@ -64,12 +64,12 @@ interface ScriptResponse {
 
 ## Business Rules
 - Script size is limited to 64 KB
-- Script execution has a 5-second timeout (sandbox worker) with a 10-second outer timeout (script-runner)
+- A script that awaits is stopped after 5 seconds (script process). A script that never yields is stopped after 10 seconds (script-runner)
 - Response body is limited to 1 MB
-- HTTP status code is clamped to 100-599
-- Blocked dangerous patterns in scripts: `Deno`, `import()`, `import` statements, `require()`, `process`, `__proto__`, `constructor[`, `getPrototypeOf`
+- HTTP status code is clamped to 200-599
+- Blocked patterns in scripts: `import()`, `import` statements, `require()`
 - Blocked global access: `Deno`, `fetch`, `XMLHttpRequest`, `WebSocket`, `Worker`, `SharedWorker`, `importScripts`, `eval`, `Function`, `globalThis`, `self`, `postMessage`, `close`, `addEventListener`, `removeEventListener`
-- Blocked response headers: `Set-Cookie`, `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`
+- Blocked response headers and header limits: see [011](011-sandboxed-script-execution.md)
 - Header names must match `/^[a-zA-Z0-9\-]+$/`; CRLF characters stripped from header values
 - Request object is passed as a frozen object to prevent mutation
 - Scripts run in strict mode (`"use strict"`)
@@ -78,13 +78,13 @@ interface ScriptResponse {
 
 ## Dependencies
 - [002 - Webhook Endpoint Management](002-webhook-endpoint-management.md) -- Endpoint must exist to edit its script
-- Deno Worker API (for sandboxed execution on the server)
+- `Deno.Command` (for sandboxed execution on the server)
 
 ## Current Status
 **Implemented** -- The client-side editor is fully functional with save, reset, test, API reference, and example loading. Server-side sandboxed execution is implemented in the Deno server. The ScriptEditor component is imported in EndpointDetail but the current EndpointDetail page does not render it in its main view (it focuses on request inspection).
 
 ## Technical Notes
-- The sandbox uses a Deno Worker with `deno.permissions` set to deny all: `net: false, read: false, write: false, env: false, run: false, ffi: false, sys: false, hrtime: false`.
+- The sandbox is a Deno process without permissions. See [011](011-sandboxed-script-execution.md).
 - The script is wrapped in an async IIFE with dangerous globals shadowed as `undefined` parameters.
 - `new Function()` is used to create the handler, which is a necessary use of dynamic code evaluation.
 - The Test button sends a real HTTP request to the webhook URL, so the script must be saved first to test the latest version server-side (though the test sends to whatever is deployed).

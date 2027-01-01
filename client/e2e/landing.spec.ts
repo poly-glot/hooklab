@@ -27,7 +27,7 @@ test.describe('Landing Page - Guest Journey', () => {
       await expect(landingPage.heroTitle).toContainText('Inspect, debug & transform');
       await expect(landingPage.heroTitle).toContainText('webhooks in real time');
       // Title verified above with "Inspect, debug & transform" and "webhooks in real time"
-      await expect(landingPage.heroSubtitle).toContainText('Create unlimited endpoints');
+      await expect(landingPage.heroSubtitle).toContainText('Create endpoints');
       await expect(landingPage.startTestingButton).toBeVisible();
       await expect(landingPage.seeHowItWorksLink).toBeVisible();
     });

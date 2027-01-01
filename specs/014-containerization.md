@@ -18,27 +18,26 @@ Dockerfile for building the Deno-based API server as a container image deployabl
 
 ### Build Steps
 1. Set working directory to `/app`
-2. Copy dependency manifests (`deno.json`, `deno.lock`, `server/deno.json`) for cache-friendly layers
-3. Pre-cache dependencies: `deno install --entrypoint server/main.ts`
-4. Copy full server source: `server/` directory
+2. Copy `deno.json`, `deno.lock` and the `server/` directory
+3. Download the dependencies: `deno install --entrypoint server/main.ts`
+4. Give `/deno-dir` to root, so that neither the server nor a script can write to it
 5. Set `PORT=8080` (Cloud Run default)
 6. Expose port 8080
 7. Switch to `deno` user (non-root)
-8. Run with flags: `--allow-net`, `--allow-env`, `--allow-read`, `--unstable-worker-options`
+8. Run with flags: `--allow-net`, `--allow-env`, `--allow-read`, `--allow-run=/app/server/workers/run-script.sh`
 
 ### Runtime Permissions
 | Permission | Flag | Purpose |
 |-----------|------|---------|
 | Network | `--allow-net` | HTTP server, CORS |
 | Environment | `--allow-env` | PORT, JWT_SECRET |
-| File read | `--allow-read` | Worker module loading |
-| Unstable workers | `--unstable-worker-options` | Per-worker permission sandboxing |
+| File read | `--allow-read` | Server source files |
+| One program | `--allow-run=/app/server/workers/run-script.sh` | Starts the process that runs a user script |
 
 ## Business Rules
 - The container runs as the `deno` user, not root
 - Cloud Run injects the PORT environment variable (defaults to 8080)
-- Dependency caching layer is separated from source code for faster rebuilds
-- The `|| true` on `deno install` prevents build failure if lock file is missing
+- The build fails when a dependency cannot be downloaded. The container downloads nothing when it starts
 
 ## Dependencies
 - Deno 2.1.4 (Alpine variant)
@@ -49,6 +48,5 @@ Dockerfile for building the Deno-based API server as a container image deployabl
 
 ## Technical Notes
 - The Alpine variant is used for a smaller image size.
-- `--unstable-worker-options` is required for the sandboxed script execution feature, as it allows setting Deno-specific permissions on individual workers.
-- `--allow-read` is needed because Deno workers load their module from the filesystem (`../workers/sandbox.worker.ts`).
-- The dependency caching step (`deno install --entrypoint`) resolves and caches all imports before the full source copy, leveraging Docker's layer caching for faster rebuilds when only source code changes.
+- `--allow-run` names one file on purpose. See [011](011-sandboxed-script-execution.md).
+- The source is copied before `deno install`, because the command reads the imports from it. When it ran first it found no source, the error was ignored, and every container downloaded the dependencies as it started.

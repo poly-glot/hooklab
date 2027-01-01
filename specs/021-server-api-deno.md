@@ -19,7 +19,7 @@ A Deno-based HTTP server built with the Hono framework that provides REST API en
 - `server/middleware/auth.ts` -- JWT auth middleware
 - `server/services/store.ts` -- In-memory data store
 - `server/services/script-runner.ts` -- Sandboxed script execution
-- `server/workers/sandbox.worker.ts` -- Worker sandbox
+- `server/workers/script-process.ts` -- Script sandbox
 
 ## Server Architecture
 ```

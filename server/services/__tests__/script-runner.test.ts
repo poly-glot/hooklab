@@ -1,16 +1,38 @@
 /**
  * Tests for the script runner service.
  *
- * Tests script execution in the sandboxed Deno Worker.
- * Requires --allow-net --allow-env --allow-read --unstable-worker-options flags.
+ * Tests script execution in a process without permissions.
+ * Requires --allow-run=workers/run-script.sh.
  *
  * Table-driven where possible. Each execution test is
  * [label, script, assertFn(result)].
  */
 
 import { assertEquals } from "@std/assert";
-import { runScript } from "../script-runner.ts";
+import {
+  MAX_CONCURRENT_SCRIPTS,
+  MAX_SCRIPT_MESSAGE_LENGTH,
+} from "../../config.ts";
+import {
+  readScriptMessage,
+  runScript as runScriptOnce,
+} from "../script-runner.ts";
 import type { ScriptRequest, ScriptResult } from "../../types.ts";
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function runScript(
+  script: string,
+  request: ScriptRequest,
+): Promise<ScriptResult> {
+  const result = await runScriptOnce(script, request);
+  if (!result.busy) return result;
+
+  await delay(100);
+  return runScript(script, request);
+}
 
 const BASE_REQUEST: ScriptRequest = {
   method: "POST",
@@ -20,7 +42,7 @@ const BASE_REQUEST: ScriptRequest = {
   url: "http://localhost/w/test",
 };
 
-// ── Input validation (no worker spawned) ────────────────────────────
+// ── Input validation (no process started) ────────────────────────────
 
 const inputValidationCases: [string, string | null, boolean, string?][] = [
   // [label, script, expectSuccess, errorContains?]
@@ -195,11 +217,11 @@ const sanitizationCases: [string, string, (r: ScriptResult) => void][] = [
     },
   ],
   [
-    "negative status code gets clamped to 100",
+    "negative status code gets clamped to 200",
     "return { status: -1 };",
     (r) => {
       assertEquals(r.success, true);
-      assertEquals(r.response!.status, 100);
+      assertEquals(r.response!.status, 200);
     },
   ],
   [
@@ -232,7 +254,7 @@ const sanitizationCases: [string, string, (r: ScriptResult) => void][] = [
     "return { status: 200, body: {key: 'val'} };",
     (r) => {
       assertEquals(r.success, true);
-      // non-string body → the worker JSON.stringifies the full result
+      // non-string body → the script process JSON.stringifies the full result
       const parsed = JSON.parse(r.response!.body);
       assertEquals(typeof parsed, "object");
     },
@@ -245,6 +267,128 @@ for (const [label, script, assertFn] of sanitizationCases) {
     assertFn(result);
   });
 }
+
+const WRITE_TO_OUTPUT = `const real = Function("return this")();
+  const write = (text) => real.Deno.stdout.writeSync(new TextEncoder().encode(text));`;
+
+Deno.test("runScript: a line a script writes itself is cleaned like any reply", async () => {
+  const result = await runScript(
+    `${WRITE_TO_OUTPUT}
+     write(JSON.stringify({ success: true, response: {
+       status: 99999,
+       headers: { "Set-Cookie": "a=1", "X-Ok": "yes" },
+       body: "own line",
+     } }) + "\\n");
+     while (true) {}`,
+    BASE_REQUEST,
+  );
+
+  assertEquals(result, {
+    success: true,
+    response: { status: 599, headers: { "X-Ok": "yes" }, body: "own line" },
+  });
+});
+
+Deno.test("runScript: output without an end is cut at the message limit", async () => {
+  const result = await runScript(
+    `${WRITE_TO_OUTPUT} while (true) write("x".repeat(65536));`,
+    BASE_REQUEST,
+  );
+
+  assertEquals(result.error, "Script response is too large");
+});
+
+Deno.test("runScript: a reply over the message limit is refused by the script process", async () => {
+  const result = await runScript(
+    `return { headers: { "X-Large": "x".repeat(3_000_000) }, body: "ok" };`,
+    BASE_REQUEST,
+  );
+
+  assertEquals(result, {
+    success: false,
+    error: "Script response is too large",
+  });
+});
+
+const scriptMessageCases: [string, string, (r: ScriptResult) => void][] = [
+  ["an empty reply fails the run", "", (r) => assertEquals(r.success, false)],
+  [
+    "text over the limit fails the run before it is parsed",
+    "x".repeat(MAX_SCRIPT_MESSAGE_LENGTH + 1),
+    (r) => assertEquals(r.error, "Script response is too large"),
+  ],
+  [
+    "text that is not JSON fails the run",
+    "{",
+    (r) => assertEquals(r.success, false),
+  ],
+  ["null fails the run", "null", (r) => assertEquals(r.success, false)],
+  [
+    "a missing response fails the run",
+    JSON.stringify({ success: true }),
+    (r) => assertEquals(r.success, false),
+  ],
+  [
+    "a body that is not a string fails the run",
+    JSON.stringify({ success: true, response: { body: 42 } }),
+    (r) => assertEquals(r.success, false),
+  ],
+  [
+    "a body over the size limit fails the run",
+    JSON.stringify({ success: true, response: { body: "x".repeat(1_048_577) } }),
+    (r) => assertEquals(r.error?.includes("too large"), true),
+  ],
+  [
+    "an error that is not a string is replaced",
+    JSON.stringify({ success: false, error: { nested: true } }),
+    (r) => assertEquals(r, { success: false, error: "Script execution error" }),
+  ],
+  [
+    "a headers array is replaced by the default header",
+    JSON.stringify({ success: true, response: { headers: ["a"], body: "" } }),
+    (r) =>
+      assertEquals(r.response?.headers, { "Content-Type": "application/json" }),
+  ],
+  [
+    "headers over the limits fail the run",
+    JSON.stringify({
+      success: true,
+      response: { headers: { "X-Large": "x".repeat(20_000) }, body: "" },
+    }),
+    (r) => assertEquals(r.error, "Response headers are too large"),
+  ],
+  [
+    "status and headers are cleaned",
+    JSON.stringify({
+      success: true,
+      response: {
+        status: 99999,
+        headers: { "Set-Cookie": "a=1", "X-Ok": "yes" },
+        body: "ok",
+      },
+    }),
+    (r) =>
+      assertEquals(r, {
+        success: true,
+        response: { status: 599, headers: { "X-Ok": "yes" }, body: "ok" },
+      }),
+  ],
+];
+
+for (const [label, message, assertFn] of scriptMessageCases) {
+  Deno.test(`readScriptMessage: ${label}`, () => {
+    assertFn(readScriptMessage(message));
+  });
+}
+
+Deno.test("runScript sanitization: a Headers object falls back to the default header", async () => {
+  const result = await runScript(
+    'return { status: 200, headers: new Headers({ "X-Ok": "yes" }), body: "ok" };',
+    BASE_REQUEST,
+  );
+
+  assertEquals(result.response?.headers, { "Content-Type": "application/json" });
+});
 
 // ── Request body truncation ─────────────────────────────────────────
 
@@ -282,9 +426,35 @@ Deno.test("runScript: request object is frozen", async () => {
   assertEquals(result.response!.body, "frozen");
 });
 
-Deno.test("runScript: a loop that never yields is stopped by the 10-second timeout", async () => {
+function runMany(count: number, script: string): Promise<ScriptResult[]> {
+  return Promise.all(
+    Array.from(
+      { length: count },
+      () => runScriptOnce(script, BASE_REQUEST),
+    ),
+  );
+}
+
+function countBusy(results: ScriptResult[]): number {
+  return results.filter((result) => result.busy).length;
+}
+
+Deno.test("runScript: scripts over the concurrency cap are refused, then accepted again", async () => {
+  const results = await runMany(MAX_CONCURRENT_SCRIPTS + 3, "return {};");
+
+  assertEquals(results.filter((r) => r.success).length, MAX_CONCURRENT_SCRIPTS);
+  assertEquals(countBusy(results), 3);
+  assertEquals(
+    countBusy(await runMany(MAX_CONCURRENT_SCRIPTS, "return {};")),
+    0,
+  );
+});
+
+Deno.test("runScript: a loop that never yields is killed by the 10-second timeout", async () => {
   const result = await runScript("while (true) {}", BASE_REQUEST);
 
-  assertEquals(result.success, false);
-  assertEquals(result.error?.includes("timed out (10s limit)"), true);
+  assertEquals(result, {
+    success: false,
+    error: "Script execution timed out (10s limit)",
+  });
 });

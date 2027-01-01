@@ -13,6 +13,7 @@ import {
   updateDocument,
   createDocument,
 } from "../services/firebase-admin.ts";
+import { deleteExpiredWebhookCounts } from "../services/webhook-quota.ts";
 import { fsNow, FsTimestamp } from "../utils/firestore-values.ts";
 import {
   GOOGLE_OIDC_CERTS_URL,
@@ -87,7 +88,7 @@ internal.use("*", async (c, next) => {
   await next();
 });
 
-// POST /api/internal/cleanup — daily cleanup of old executions + quota reset
+// POST /api/internal/cleanup — daily cleanup of old executions and webhook counts
 internal.post("/cleanup", async (c) => {
   const cutoffDate = new Date();
   cutoffDate.setDate(cutoffDate.getDate() - 30);
@@ -99,21 +100,13 @@ internal.post("/cleanup", async (c) => {
     { field: "timestamp", op: "LESS_THAN", value: new FsTimestamp(cutoffIso) },
   ]);
 
-  // Reset daily quotas for all users
-  const users = await runQuery("users", [], undefined, "ASCENDING", 1000);
-  await Promise.all(
-    users.map((user) =>
-      updateDocument("users", user.id, {
-        "quotas.usedExecutionsToday": 0,
-      }),
-    ),
-  );
+  const countsDeleted = await deleteExpiredWebhookCounts();
 
   console.log(
-    `[Cleanup] Done: ${totalDeleted} old executions deleted, ${users.length} user quotas reset`,
+    `[Cleanup] Done: ${totalDeleted} old executions and ${countsDeleted} expired webhook counts deleted`,
   );
 
-  return c.json({ deleted: totalDeleted, quotasReset: users.length });
+  return c.json({ deleted: totalDeleted, countsDeleted });
 });
 
 // POST /api/internal/aggregate — hourly analytics aggregation

@@ -33,7 +33,7 @@ function makeRequest(id: string): RequestLog {
     ip: "127.0.0.1",
     responseStatus: 200,
     responseBody: "OK",
-    timestamp: new Date().toISOString(),
+    timestamp: "2026-01-01T12:00:00.000Z",
   };
 }
 

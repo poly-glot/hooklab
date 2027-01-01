@@ -9,17 +9,50 @@
 
 import { Hono } from "hono";
 import { authMiddleware } from "../middleware/auth.ts";
-import {
-  batchWrite,
-  getUser,
-  getDocument,
-  updateDocument,
-} from "../services/firebase-admin.ts";
+import { changeEndpoints, draftEndpoint } from "../services/endpoint-limit.ts";
+import { type DocumentWrite, getUser } from "../services/firebase-admin.ts";
 import { fsNow } from "../utils/firestore-values.ts";
-import { DEFAULT_SCRIPT } from "../config.ts";
-import type { ContextVariables } from "../types.ts";
+import { checkEndpointQuota } from "../utils/quota.ts";
+import type { ContextVariables, FirestoreEndpoint } from "../types.ts";
 
 const auth = new Hono<{ Variables: ContextVariables }>();
+
+const SAMPLE_ENDPOINTS = [
+  { name: "Payment Webhooks", requestCount: 8 },
+  { name: "Order Notifications", requestCount: 6 },
+  { name: "User Signups", requestCount: 5 },
+  { name: "Stripe Events", requestCount: 7 },
+  { name: "GitHub Push Events", requestCount: 4 },
+  { name: "Slack Alerts", requestCount: 3 },
+];
+
+const SAMPLE_METHODS = ["POST", "GET", "PUT"];
+
+function sampleExecutions(
+  { id, userId }: FirestoreEndpoint,
+): DocumentWrite[] {
+  const now = fsNow();
+
+  return SAMPLE_METHODS.map((method, index) => ({
+    collection: "executions",
+    docId: crypto.randomUUID(),
+    data: {
+      endpointId: id,
+      userId,
+      method,
+      url: `/w/${id}`,
+      headers: { "content-type": "application/json", host: "localhost" },
+      query: {},
+      body: JSON.stringify({ test: true, index }),
+      ip: "127.0.0.1",
+      responseStatus: 200,
+      responseBody: '{"ok": true}',
+      status: "success",
+      duration: Math.floor(Math.random() * 100) + 10,
+      timestamp: now,
+    },
+  }));
+}
 
 // GET /api/auth/me — return the authenticated user's profile from Firestore
 auth.get("/me", authMiddleware, async (c) => {
@@ -45,80 +78,33 @@ auth.get("/me", authMiddleware, async (c) => {
 auth.post("/seed", authMiddleware, async (c) => {
   const userId = c.get("userId");
 
-  // Check if already seeded
-  const userDoc = await getDocument("users", userId);
-  if (userDoc?.seeded) {
-    return c.json({ success: true, message: "Already seeded" });
-  }
+  const isAnonymous = c.get("isAnonymous");
 
-  const sampleEndpoints = [
-    { name: "Payment Webhooks", requestCount: 8 },
-    { name: "Order Notifications", requestCount: 6 },
-    { name: "User Signups", requestCount: 5 },
-    { name: "Stripe Events", requestCount: 7 },
-    { name: "GitHub Push Events", requestCount: 4 },
-    { name: "Slack Alerts", requestCount: 3 },
-  ];
+  const outcome = await changeEndpoints(userId, ({ ownedCount, user }) => {
+    if (user?.seeded) return null;
 
-  const writes: Array<{ collection: string; docId: string; data: Record<string, unknown> }> = [];
-  const now = fsNow();
-  const methods = ["POST", "GET", "PUT", "DELETE", "PATCH"];
+    const { maxEndpoints } = checkEndpointQuota(ownedCount, isAnonymous);
+    const samples = SAMPLE_ENDPOINTS
+      .slice(0, Math.max(0, maxEndpoints - ownedCount))
+      .map(({ name, requestCount }) =>
+        draftEndpoint(userId, name, { totalExecutions: requestCount })
+      );
 
-  for (const sample of sampleEndpoints) {
-    const endpointId = crypto.randomUUID();
-
-    writes.push({
-      collection: "endpoints",
-      docId: endpointId,
-      data: {
-        name: sample.name,
-        userId,
-        script: DEFAULT_SCRIPT,
-        isActive: true,
-        defaultStatusCode: 200,
-        defaultContentType: "application/json",
-        defaultBody: '{"ok": true}',
-        totalExecutions: sample.requestCount,
-        createdAt: now,
-        updatedAt: now,
-      },
-    });
-
-    // Seed sample executions
-    for (let i = 0; i < Math.min(sample.requestCount, 3); i++) {
-      writes.push({
-        collection: "executions",
-        docId: crypto.randomUUID(),
-        data: {
-          endpointId,
-          userId,
-          method: methods[i % methods.length],
-          url: `/w/${endpointId}`,
-          headers: { "content-type": "application/json", host: "localhost" },
-          query: {},
-          body: JSON.stringify({ test: true, index: i }),
-          ip: "127.0.0.1",
-          responseStatus: 200,
-          responseBody: '{"ok": true}',
-          status: "success",
-          duration: Math.floor(Math.random() * 100) + 10,
-          timestamp: now,
-        },
-      });
-    }
-  }
-
-  await batchWrite(writes);
-
-  // Mark user as seeded — use a partial update so we don't overwrite
-  // existing fields (createdAt, quotas, etc.) or add stray fields that
-  // would break the Firestore users rules' onlyAllowedFields() check.
-  await updateDocument("users", userId, {
-    seeded: true,
-    endpointCount: sampleEndpoints.length,
+    return {
+      created: samples,
+      otherWrites: samples.flatMap(sampleExecutions),
+      userFields: { seeded: true },
+    };
   });
 
-  return c.json({ success: true, message: "Demo data created" });
+  if (outcome === "busy") {
+    return c.json({ error: "Your endpoints are changing. Try again." }, 503);
+  }
+
+  return c.json({
+    success: true,
+    message: outcome === "changed" ? "Demo data created" : "Already seeded",
+  });
 });
 
 export default auth;

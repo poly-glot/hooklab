@@ -1,20 +1,63 @@
 /**
  * HTTP response sanitization utilities.
  *
- * Pure functions with no external dependencies — safe to import
- * from both the main server and the sandboxed worker (env: false).
+ * Pure functions with no external dependencies.
  */
 
 const SAFE_HEADER_NAME_PATTERN = /^[a-zA-Z0-9\-]+$/;
 
 const BLOCKED_HEADERS = [
-  "set-cookie",
-  "access-control-allow-origin",
   "access-control-allow-credentials",
+  "access-control-allow-origin",
+  "alt-svc",
+  "authentication-info",
+  "clear-site-data",
+  "connection",
+  "content-length",
+  "content-security-policy-report-only",
+  "keep-alive",
+  "nel",
+  "proxy-authenticate",
+  "proxy-authentication-info",
+  "proxy-authorization",
+  "proxy-connection",
+  "refresh",
+  "report-to",
+  "service-worker-allowed",
+  "set-cookie",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "www-authenticate",
 ] as const;
 
-const STATUS_CODE_MIN = 100;
+const SENDABLE_HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
+
+const MAX_HEADER_COUNT = 50;
+const MAX_HEADER_NAME_LENGTH = 100;
+const MAX_HEADER_VALUE_LENGTH = 8_192;
+const MAX_HEADERS_LENGTH = 16_384;
+
+const STATUS_CODE_MIN = 200;
 const STATUS_CODE_MAX = 599;
+
+export function exceedsHeaderLimits(headers: unknown): boolean {
+  if (typeof headers !== "object" || headers === null) return false;
+
+  const names = Object.keys(headers);
+  if (names.length > MAX_HEADER_COUNT) return true;
+  if (names.some((name) => name.length > MAX_HEADER_NAME_LENGTH)) return true;
+
+  const values = Object.values(headers).map((value) =>
+    typeof value === "string" ? value : ""
+  );
+  if (values.some((value) => value.length > MAX_HEADER_VALUE_LENGTH)) {
+    return true;
+  }
+
+  return names.join("").length + values.join("").length > MAX_HEADERS_LENGTH;
+}
 
 /**
  * Validates and sanitizes HTTP response headers.
@@ -32,7 +75,9 @@ export function sanitizeHeaders(
     "Content-Type": "application/json",
   };
 
-  if (typeof headers !== "object" || headers === null) {
+  if (
+    typeof headers !== "object" || headers === null || Array.isArray(headers)
+  ) {
     return defaultHeaders;
   }
 
@@ -40,7 +85,8 @@ export function sanitizeHeaders(
     .filter(([k, v]) => typeof k === "string" && typeof v === "string")
     .filter(([k]) => SAFE_HEADER_NAME_PATTERN.test(k))
     .filter(([k]) => !BLOCKED_HEADERS.includes(k.toLowerCase() as typeof BLOCKED_HEADERS[number]))
-    .map(([k, v]) => [String(k), String(v).replace(/[\r\n]/g, "")]);
+    .map(([k, v]) => [String(k), String(v).replace(/[\r\n]/g, "")])
+    .filter(([, v]) => SENDABLE_HEADER_VALUE.test(v));
 
   return entries.length === 0 ? defaultHeaders : Object.fromEntries(entries);
 }
@@ -49,7 +95,7 @@ export function sanitizeHeaders(
  * Validates and clamps HTTP status code to valid range.
  *
  * @param status - Status code to validate
- * @returns Clamped status code (100-599), or 200 if invalid
+ * @returns Clamped status code (200-599), or 200 if invalid
  */
 export function sanitizeStatusCode(status: unknown): number {
   if (typeof status !== "number" || !Number.isInteger(status)) {

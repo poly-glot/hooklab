@@ -86,7 +86,7 @@ Uses environment variables:
 
 ### Endpoints (`/endpoints/{endpointId}`)
 - Read: Authenticated + owner (checks `resource.data.userId`)
-- Create: Authenticated + owner, name required (max 100 chars), guest limited to 3 endpoints
+- Create: Denied (the server creates endpoints after checking the limit)
 - Update: Owner, userId and createdAt immutable
 - Delete: Owner
 
@@ -115,6 +115,7 @@ Uses environment variables:
 ## Technical Notes
 - The `firebase.json` hosting rewrites route `/api/**` and `/w/**` to a Cloud Run service named `hooklab-api` in `us-central1`. This means the Deno API server runs as a Cloud Run service in production.
 - Functions are deployed from the `functions/` directory using the Firebase Functions 2nd generation SDK.
-- The Firestore rules use helper functions (`isAuthenticated`, `isOwner`, `isAnonymous`, `hasValidString`) for readability.
-- The anonymous user endpoint limit (3) is enforced by checking `endpointCount` on the user document in the Firestore rules create condition.
+- The Firestore rules use helper functions (`isAuthenticated`, `isOwner`, `isAnonymous`, `hasValidString`, `claimsOwnAccountTier`) for readability.
+- `endpointCount`, `quotas` and `seeded` on a user document are closed to clients. An owner who could write them could reset their own limits, or seed the demo data again.
+- A guest's token cannot set `isAnonymous` to `false`, because the server reads that field to choose the daily webhook limit.
 - Real-time listeners (`onEndpointsSnapshot`, `onExecutionsSnapshot`) are implemented in `firestore.ts` but the dashboard currently uses `getEndpoints` (one-time read) instead.

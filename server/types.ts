@@ -128,7 +128,7 @@ export interface ScriptRequest {
 
 /** Expected structure of user script response */
 export interface ScriptResponse {
-  /** HTTP status code (100-599) */
+  /** HTTP status code (200-599) */
   status?: number;
   /** Response headers */
   headers?: Record<string, string>;
@@ -151,10 +151,11 @@ export interface ScriptResult {
   };
   /** Error message (if failed) */
   error?: string;
+  busy?: boolean;
 }
 
-/** Message sent to sandbox worker */
-export interface WorkerMessage {
+/** Message sent to the script process */
+export interface ScriptInput {
   /** User script code */
   script: string;
   /** Request data to pass to script */

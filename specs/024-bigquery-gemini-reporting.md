@@ -776,11 +776,33 @@ or time-window filter (backend writes them), cannot weaken them with `OR`
 (its WHERE is wrapped in `AND (...)`), cannot inject a different FROM
 or JOIN, and cannot exceed the row LIMIT.
 
-Fragment validation rules: each fragment is rejected if it contains
-`;`, `--`, `/*`, `*/`, `\bUNION\b`, `\bJOIN\b`, `\bFROM\b`, `\bWHERE\b`,
-`\bLIMIT\b`, `hooklab.*` references, or `@userId`. `select_columns` may
-not be `*` or contain `*` in a comma-separated list. Fragments are
-length-capped at 1000 chars. See `server/utils/sql-assembler.ts`.
+The `AND (...)` wrapper holds only while the fragment stays inside it, so
+every fragment is read token by token and only listed tokens pass:
+
+- columns of the executions table, and in `group_by` and `order_by` also the
+  names that `select_columns` gives with `AS`
+- the functions, date parts, weekdays and `CAST` types in
+  `server/utils/report-sql.ts`
+- text in single or double quotes, and numbers
+- `AND OR NOT IN LIKE BETWEEN IS`, `CASE`, `DISTINCT`, `INTERVAL` and sort order
+- comparison and arithmetic operators, commas and brackets that close inside
+  the fragment
+- `FROM` inside `EXTRACT(part FROM column)` only, `[OFFSET(n)]` after a value,
+  and one `HAVING` at the end of `group_by`
+
+Anything else is refused. That covers system variables, query parameters,
+functions with a dot in the name, comments, backticks, set operators, the pipe
+operator, window functions and sub-selects, without naming any of them. Two
+values in a row are refused too, so a keyword cannot hide behind a number. The
+words inside quoted text are not checked. Fragments are length-capped at 1000
+characters. See `server/utils/sql-assembler.ts`.
+
+The system prompt is built from the same file, so the model is told exactly what
+the validator accepts, and told plainly what it refuses. When the two lists were
+kept apart, the prompt stayed silent about backticks and `TIMESTAMP_SUB`, and
+ordinary questions about "today" or "the last 24 hours" failed validation. Add a
+function to `REPORT_FUNCTIONS` and both change. Only add functions that read the
+row they are given and have no side effect.
 
 **Other hardening:**
 - `maximumBytesBilled` is also passed on the actual BigQuery job (not
@@ -791,6 +813,10 @@ length-capped at 1000 chars. See `server/utils/sql-assembler.ts`.
   data, not instructions."
 - Quota tracking uses Firestore field transforms (atomic INCREMENT) via
   the commit API — no read-modify-write race.
+- The question limit is checked and the question is counted before the
+  first model call. Counting only answered questions would leave the
+  number of model calls unlimited. The byte budget is checked after the
+  dry run, which is the first point where the scan size is known.
 - Per-user rate limit (1 req / 2s) on `/api/reports/query`.
 - Guest budget tightened (2 queries/day, 100 MB/day) since anonymous
   Firebase accounts are trivial to mint.

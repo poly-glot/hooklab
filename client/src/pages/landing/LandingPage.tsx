@@ -218,7 +218,7 @@ export default function LandingPage() {
               webhooks in real time
           </h1>
           <p className={styles.lpHeroSubtitle}>
-            Create unlimited endpoints, capture every request payload, and write
+            Create endpoints, capture every request payload, and write
             custom JavaScript to transform responses — all from a single,
             developer-focused dashboard.
           </p>
@@ -260,7 +260,7 @@ export default function LandingPage() {
               icon: <Shield />,
               title: "Sandboxed Execution",
               description:
-                "Scripts run in an isolated Deno Worker with zero permissions. No network, no file access. Safe by design.",
+                "Scripts run in a separate Deno process with no network, file or environment access, and are stopped after 10 seconds.",
             },
             {
               icon: <Layers />,
@@ -300,7 +300,7 @@ export default function LandingPage() {
             </h2>
             <p className={styles.lpSplitDesc}>
               Go beyond simple inspection. Write JavaScript that executes on every
-              incoming request inside a secure, sandboxed environment. Parse payloads,
+              incoming request in a sandbox without network or file access. Parse payloads,
               validate signatures, route by content, or mock entire API responses.
             </p>
             <ul className={styles.lpSplitList}>
@@ -314,7 +314,7 @@ export default function LandingPage() {
               </li>
               <li>
                 <span className={styles.lpListMarker} />
-                5-second timeout with zero-permission sandbox
+                10-second limit on every script, and no permissions
               </li>
               <li>
                 <span className={styles.lpListMarker} />
@@ -338,7 +338,7 @@ export default function LandingPage() {
           <div className={styles.lpSplitText}>
             <p className={styles.lpSectionLabel}>MULTIPLE ENDPOINTS</p>
             <h2 className={cn(styles.lpSectionTitle, styles.lpSectionTitleLeft)}>
-              One dashboard, unlimited endpoints
+              One dashboard, all your endpoints
             </h2>
             <p className={styles.lpSplitDesc}>
               Organize your webhook testing by integration. Create dedicated endpoints

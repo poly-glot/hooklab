@@ -22,13 +22,19 @@ import type {
   ReportQueryRequest,
   ReportQueryResponse,
 } from "../types.ts";
-import { dryRunQuery, executeQuery } from "../services/bigquery.ts";
+import {
+  dryRunQuery,
+  executeQuery,
+  type QueryResult,
+} from "../services/bigquery.ts";
 import { generateSQL, generateSummary } from "../services/gemini.ts";
 import { BigQueryError, LLMError } from "../services/errors.ts";
 import {
-  checkQuota,
+  correctReservedBytes,
   getQuotaStatus,
-  recordQueryUsage,
+  quotaToday,
+  reserveBytes,
+  reserveQuestion,
 } from "../services/report-quota.ts";
 import { assembleSQL } from "../utils/sql-assembler.ts";
 import type { ChartOutput, TableOutput } from "../types.ts";
@@ -129,7 +135,8 @@ reports.post("/query", async (c) => {
   let body: ReportQueryRequest;
   try {
     body = await c.req.json<ReportQueryRequest>();
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return c.json({ error: "Invalid request body" }, 400);
   }
 
@@ -163,6 +170,12 @@ reports.post("/query", async (c) => {
   }
 
   try {
+    const quotaDay = quotaToday(userId);
+    const limitError = await reserveQuestion(quotaDay, isAnonymous);
+    if (limitError) {
+      return c.json({ error: limitError }, 429);
+    }
+
     const timeWindow = computeTimeWindow(body.duration);
 
     // 1. Generate SQL FRAGMENTS via Gemini (NOT a full SQL string).
@@ -214,21 +227,27 @@ reports.post("/query", async (c) => {
       }, 422);
     }
 
-    // 5. Check user quota
-    const quotaError = await checkQuota(
-      userId,
+    const bytesError = await reserveBytes(
+      quotaDay,
       isAnonymous,
       dryRun.totalBytesProcessed,
     );
-    if (quotaError) {
-      return c.json({ error: quotaError }, 429);
+    if (bytesError) {
+      return c.json({ error: bytesError }, 429);
     }
 
     // 6. Execute query
-    const queryResult = await executeQuery(sql, queryParams, userId);
-
-    // 7. Record usage
-    await recordQueryUsage(userId, queryResult.totalBytesProcessed);
+    let scannedBytes = 0;
+    let queryResult: QueryResult;
+    try {
+      queryResult = await executeQuery(sql, queryParams, userId);
+      scannedBytes = queryResult.totalBytesProcessed;
+    } finally {
+      await correctReservedBytes(
+        quotaDay,
+        scannedBytes - dryRun.totalBytesProcessed,
+      );
+    }
 
     // 8. Format output
     const format = body.format === "chart" && fragments.chartConfig
@@ -294,7 +313,7 @@ reports.post("/query", async (c) => {
     });
 
     // 10. Return result
-    const quota = await getQuotaStatus(userId, isAnonymous);
+    const quota = await getQuotaStatus(quotaDay, isAnonymous);
 
     const response: ReportQueryResponse = {
       id: reportId,
@@ -338,7 +357,7 @@ reports.post("/query", async (c) => {
 reports.get("/quota", async (c) => {
   const userId = c.get("userId");
   const isAnonymous = c.get("isAnonymous");
-  const quota = await getQuotaStatus(userId, isAnonymous);
+  const quota = await getQuotaStatus(quotaToday(userId), isAnonymous);
   return c.json(quota);
 });
 

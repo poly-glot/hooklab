@@ -9,41 +9,46 @@ import { REPORT_QUOTAS } from "../config.ts";
 import type { QuotaStatus } from "../types.ts";
 import { getDocument, incrementFields } from "./firebase-admin.ts";
 
-function todayKey(): string {
+const COLLECTION = "report_quotas";
+
+export function todayKey(): string {
   return new Date().toISOString().split("T")[0]; // "2026-03-28"
 }
 
-function quotaDocId(userId: string): string {
-  return `${userId}_${todayKey()}`;
-}
-
-interface QuotaDoc {
+export interface QuotaDay {
   userId: string;
   date: string;
+}
+
+export function quotaToday(userId: string): QuotaDay {
+  return { userId, date: todayKey() };
+}
+
+export function quotaDocId({ userId, date }: QuotaDay): string {
+  return `${userId}_${date}`;
+}
+
+interface QuotaDoc extends QuotaDay {
   queriesUsed: number;
   bytesUsed: number;
 }
 
-async function getQuotaDoc(userId: string): Promise<QuotaDoc> {
-  const docId = quotaDocId(userId);
-  const doc = await getDocument("report_quotas", docId);
-  if (doc && doc.date === todayKey()) {
-    return {
-      userId: doc.userId as string,
-      date: doc.date as string,
-      queriesUsed: (doc.queriesUsed as number) || 0,
-      bytesUsed: (doc.bytesUsed as number) || 0,
-    };
-  }
-  return { userId, date: todayKey(), queriesUsed: 0, bytesUsed: 0 };
+async function getQuotaDoc(quotaDay: QuotaDay): Promise<QuotaDoc> {
+  const doc = await getDocument(COLLECTION, quotaDocId(quotaDay));
+
+  return {
+    ...quotaDay,
+    queriesUsed: doc?.queriesUsed || 0,
+    bytesUsed: doc?.bytesUsed || 0,
+  };
 }
 
 /** Gets current quota status for a user */
 export async function getQuotaStatus(
-  userId: string,
+  quotaDay: QuotaDay,
   isAnonymous: boolean,
 ): Promise<QuotaStatus> {
-  const doc = await getQuotaDoc(userId);
+  const doc = await getQuotaDoc(quotaDay);
   const tier = isAnonymous ? "guest" : "registered";
   const limits = REPORT_QUOTAS[tier];
   return {
@@ -54,43 +59,80 @@ export async function getQuotaStatus(
   };
 }
 
-/** Checks if a user can run another query (returns error string or null) */
-export async function checkQuota(
-  userId: string,
+export async function reserveWithinLimit(
+  collection: string,
+  quotaDay: QuotaDay,
+  field: string,
+  amount: number,
+  limit: number,
+): Promise<boolean> {
+  const add = (delta: number) =>
+    incrementFields(
+      collection,
+      quotaDocId(quotaDay),
+      { ...quotaDay },
+      { [field]: delta },
+    );
+
+  const totals = await add(amount);
+  if (totals[field] <= limit) return true;
+
+  await add(-amount);
+  return false;
+}
+
+export async function reserveQuestion(
+  quotaDay: QuotaDay,
+  isAnonymous: boolean,
+): Promise<string | null> {
+  const { queriesUsed, queriesLimit } = await getQuotaStatus(
+    quotaDay,
+    isAnonymous,
+  );
+  const reserved = queriesUsed < queriesLimit &&
+    await reserveWithinLimit(
+      COLLECTION,
+      quotaDay,
+      "queriesUsed",
+      1,
+      queriesLimit,
+    );
+  if (reserved) return null;
+
+  return `Daily query limit reached (${queriesLimit}). Try again tomorrow.`;
+}
+
+export async function reserveBytes(
+  quotaDay: QuotaDay,
   isAnonymous: boolean,
   estimatedBytes: number,
 ): Promise<string | null> {
-  const status = await getQuotaStatus(userId, isAnonymous);
+  const { bytesUsed, bytesLimit } = await getQuotaStatus(quotaDay, isAnonymous);
+  const reserved = bytesUsed + estimatedBytes <= bytesLimit &&
+    await reserveWithinLimit(
+      COLLECTION,
+      quotaDay,
+      "bytesUsed",
+      estimatedBytes,
+      bytesLimit,
+    );
+  if (reserved) return null;
 
-  if (status.queriesUsed >= status.queriesLimit) {
-    return `Daily query limit reached (${status.queriesLimit}). Try again tomorrow.`;
-  }
-
-  if (status.bytesUsed + estimatedBytes > status.bytesLimit) {
-    const remaining = Math.max(0, status.bytesLimit - status.bytesUsed);
-    const remainingMB = (remaining / (1024 * 1024)).toFixed(1);
-    return `Daily data scan budget remaining: ${remainingMB} MB. This query would exceed it.`;
-  }
-
-  return null;
+  const remaining = Math.max(0, bytesLimit - bytesUsed);
+  const remainingMB = (remaining / (1024 * 1024)).toFixed(1);
+  return `Daily data scan budget remaining: ${remainingMB} MB. This query would exceed it.`;
 }
 
-/**
- * Atomically records a completed query against the user's quota.
- *
- * Uses Firestore field transforms (commit API) so concurrent requests
- * never lose increments. The doc is upserted on first write of the day:
- * `userId` and `date` are set via the updateMask, while `queriesUsed`
- * and `bytesUsed` are atomic INCREMENT transforms in the same write.
- */
-export async function recordQueryUsage(
-  userId: string,
-  bytesProcessed: number,
+export async function correctReservedBytes(
+  quotaDay: QuotaDay,
+  difference: number,
 ): Promise<void> {
+  if (difference === 0) return;
+
   await incrementFields(
-    "report_quotas",
-    quotaDocId(userId),
-    { userId, date: todayKey() },
-    { queriesUsed: 1, bytesUsed: bytesProcessed },
+    COLLECTION,
+    quotaDocId(quotaDay),
+    { ...quotaDay },
+    { bytesUsed: difference },
   );
 }

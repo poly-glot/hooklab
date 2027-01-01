@@ -32,7 +32,7 @@ When integrating with third-party APIs, webhooks are often a "black box" -- you 
 
 - **Create** a unique webhook endpoint in seconds.
 - **Receive** any HTTP request and inspect headers, body, query parameters, and metadata.
-- **Script** custom responses with a built-in JavaScript editor that runs in a sandboxed Deno Worker.
+- **Script** custom responses with a built-in JavaScript editor that runs in a Deno process of its own.
 - **Copy** any captured request as a cURL command or a `fetch` snippet to repeat it elsewhere.
 - **Ask** questions about your traffic in plain English with the reporting chat.
 
@@ -47,7 +47,7 @@ Whether you are prototyping a Stripe integration, debugging a GitHub webhook, or
 | **Instant endpoints**    | Create a unique URL (e.g. `https://your-domain/w/{id}`) that accepts any HTTP method         |
 | **Request inspector**    | View headers, body, query params, and response for every request; copy as cURL or `fetch`    |
 | **Scriptable responses** | Write JavaScript to return dynamic responses based on request data                           |
-| **Sandboxed execution**  | Scripts run in a Deno Worker created with every Deno permission denied                       |
+| **Sandboxed execution**  | Each script runs in its own Deno process with every permission denied                        |
 | **Real-time updates**    | A Firestore listener pushes new requests to the inspector while the endpoint is live         |
 | **Authentication**       | Anonymous guest, Google, email and password, and a passwordless email link                   |
 | **Guest mode**           | Try the platform instantly with seeded demo data -- no account required                      |
@@ -142,22 +142,22 @@ Hooklab uses a hybrid architecture: Firebase handles authentication, data storag
 
 1. **Firebase Hosting** serves the Vite-built React SPA from `client/dist`. Rewrites send `/api/**` and `/w/**` to the Cloud Run service `hooklab-api` in `europe-west2`.
 2. **Firebase Auth** issues tokens for anonymous guests, Google, email and password, and passwordless email links. The client sends the ID token as a Bearer token, and the server verifies it against Google's public certificates.
-3. **Firestore** (the named database `hooklab`) stores users, endpoints, execution logs and chat conversations. The web app creates and edits endpoints and reads executions directly through the client SDK, under the security rules.
+3. **Firestore** (the named database `hooklab`) stores users, endpoints, execution logs and chat conversations. The web app edits endpoints and reads endpoints and executions directly through the client SDK, under the security rules. It creates and deletes endpoints through the API, so that the server applies the limits.
 4. **Cloud Run** hosts the Deno API server (Hono framework):
    - **Auth routes** (`/api/auth/me`, `/api/auth/seed`) -- profile lookup and guest demo data
    - **Email link route** (`/api/email-auth/send-link`) -- sends the passwordless sign-in email through Resend
-   - **Endpoint routes** (`/api/endpoints/*`) -- endpoint and request-log REST API; the web app uses it to delete request logs
+   - **Endpoint routes** (`/api/endpoints/*`) -- endpoint and request-log REST API; the web app uses it to create and delete endpoints and to delete request logs
    - **Webhook receiver** (`/w/:endpointId`) -- catches any HTTP method, runs the endpoint's script, records the request
    - **Reporting routes** (`/api/reports/*`) -- the reporting chat
    - **Internal routes** (`/api/internal/cleanup`, `/api/internal/aggregate`) -- scheduled jobs
-5. **Sandbox Worker** -- user scripts run in a Deno Worker with every permission denied. A 5-second timer inside the Worker stops scripts that await, and the server terminates the Worker after 10 seconds.
+5. **Script process** -- each user script runs in its own Deno process with every permission denied. A 5-second timer inside it stops scripts that await, and the server kills the process after 10 seconds.
 6. **Google APIs over REST** -- the server has no Firebase Admin SDK. It calls Firestore, BigQuery, Vertex AI and Identity Toolkit directly, using an access token from the Cloud Run metadata server. Its Firestore writes use the service account, so the security rules do not apply to them.
 
 ### What happens to a webhook
 
 1. Any HTTP method to `/w/{endpointId}` reaches one public handler. No authentication is needed.
 2. The server reads the endpoint from Firestore. An unknown id returns 404, and so does a disabled endpoint.
-3. More than 100 requests a minute to one endpoint return 429. A body over 1 MiB returns 413.
+3. More than 100 requests a minute to one endpoint return 429. So does every request past the owner's daily limit: 100 a day for guests and 10,000 for registered users, across all their endpoints. A body over 1 MiB returns 413.
 4. If the endpoint has a script, it runs in the sandbox and its status, headers and body become the reply. If the script fails or times out, the caller gets status 500 with `{"error":"Script execution failed"}`.
 5. If the endpoint has no script, the stored default status, content type and body are returned.
 6. The request and reply are written to the Firestore `executions` collection and streamed to BigQuery. Both writes run after the reply is built, and a failure is only logged.
@@ -184,10 +184,10 @@ The dashboard has a reporting page at `/dashboard/reports`. You ask a question, 
 
 - **Data.** Every webhook execution is streamed to a BigQuery table (`hooklab.executions` by default), including request and response bodies.
 - **The model does not write the SQL.** Gemini (`gemini-2.0-flash` on Vertex AI by default) returns JSON fragments: the columns to select, an extra condition, group by, order by and a limit. `server/utils/sql-assembler.ts` validates them and assembles the query.
-- **The server owns the safety clauses.** It writes the `user_id` filter, the time window and the `LIMIT` itself, passing them as query parameters. The model's extra condition is wrapped in `AND (...)`, so it can narrow the result but not widen it.
+- **The server owns the safety clauses.** It writes the `user_id` filter, the time window and the `LIMIT` itself, passing them as query parameters. The model's extra condition is wrapped in `AND (...)`, so it can narrow the result but not widen it. Fragments are read token by token, and only the table's columns, the functions named in the prompt, plain values and basic operators pass, so a fragment cannot step outside that wrapper.
 - **Checks before a query runs.** A dry run estimates the scan, and a query estimated over 500 MiB is refused. The real job is capped again with `maximumBytesBilled`. Results are limited to 1,000 rows.
 - **Windows.** 7, 30, 90 or 180 days. Guests get 7 days only.
-- **Daily limits** (per UTC day, enforced on the server): guests get 2 queries and 100 MiB scanned; registered users get 50 queries and 5 GiB. Queries from one user must be at least 2 seconds apart, tracked in memory on each server instance.
+- **Daily limits** (per UTC day, enforced on the server): guests get 2 queries and 100 MiB scanned; registered users get 50 queries and 5 GiB. A question counts as soon as it is sent to the model, even when it cannot be answered, and a user at the limit is refused before the model is called. Queries from one user must be at least 2 seconds apart, tracked in memory on each server instance.
 - **Output.** Table, CSV, JSON, chart or summary. The summary format makes a second model call with a preview of at most 20 rows. Body and header columns are dropped from that preview.
 - **History.** Each successful query is saved in `report_history`. Conversations are stored per user in Firestore.
 - **Local development.** With the Firestore emulator set, the chat queries Firestore instead of BigQuery and uses canned fragments instead of Gemini. Setting `LOCAL_LLM_URL` routes the model calls to a local OpenAI-compatible server; that is not a supported production path.
@@ -208,13 +208,9 @@ users/
     displayName: string
     createdAt: timestamp
     lastLoginAt: timestamp
-    endpointCount: number
-    seeded: boolean               # set when guest demo data was created
-    quotas: {
-      maxEndpoints: number        # 10 for guests, 50 for registered
-      maxExecutionsPerDay: number # 100 for guests, 10000 for registered; stored, not enforced
-      usedExecutionsToday: number # reset to 0 by the cleanup job; nothing increments it
-    }
+    endpointCount: number         # written by the server only
+    seeded: boolean               # set by the server when guest demo data was created
+    quotas: map                   # on older documents only; nothing reads it
     conversations/
       {conversationId}/           # reporting chat
         name: string
@@ -264,6 +260,7 @@ analytics/                        # written by /api/internal/aggregate; readable
 
 report_history/                   # server only; no client access
 report_quotas/                    # server only; no client access
+webhook_quotas/                   # server only; one count for each owner and UTC day
 ```
 
 Firestore has five composite indexes, defined in `firestore.indexes.json`.
@@ -272,8 +269,8 @@ Firestore has five composite indexes, defined in `firestore.indexes.json`.
 
 | Collection   | Key Field             | Description                                                                 |
 |--------------|-----------------------|-----------------------------------------------------------------------------|
-| `users`      | `quotas.maxEndpoints` | Guest users: 10 (six are the seeded demo endpoints), registered users: 50   |
-| `users`      | `endpointCount`       | Endpoints the user has                                                      |
+| `users`      | `isAnonymous`         | `false` only for a registered account; a guest's token cannot set it        |
+| `users`      | `endpointCount`       | Endpoints the user has; the limit counts the endpoints themselves           |
 | `endpoints`  | `script`              | User-defined JavaScript executed on each incoming request                   |
 | `endpoints`  | `defaultStatusCode`   | Reply status used when the endpoint has no script                           |
 | `executions` | `responseStatus`      | HTTP status code returned to the caller                                     |
@@ -306,7 +303,7 @@ Versions are the ranges declared in `server/deno.json`.
 |--------------|-----------|--------------------------------------------------------------------------|
 | Deno         | 2         | Runtime with built-in TypeScript and a permissions model (Dockerfile pins 2.5.6) |
 | Hono         | ^4        | Lightweight web framework                                                |
-| Web Workers  | Built-in  | Sandboxed script execution with every permission denied                  |
+| Deno.Command | Built-in  | Sandboxed script execution with every permission denied                  |
 | Resend       | REST API  | Sends the passwordless sign-in email                                     |
 
 ### Google Cloud and Firebase Services
@@ -357,17 +354,19 @@ Defined in `firestore.rules`:
 | **Owner-only reads**         | Users, endpoints, executions and chat history can be read only by their owner                        |
 | **Analytics**                | Any signed-in user can read `analytics`; no client can write it                                      |
 | **Field allow-lists**        | Creates and updates on users and endpoints may only contain the listed fields                        |
-| **Immutable fields**         | `createdAt`, `quotas.maxEndpoints` and `quotas.maxExecutionsPerDay` cannot change; endpoints also keep `userId` and `totalExecutions` |
-| **Guest cap**                | An anonymous user cannot create an endpoint when their user document's `endpointCount` is 10 or more |
+| **Immutable fields**         | `createdAt` cannot change; endpoints also keep `userId` and `totalExecutions` |
+| **Server-managed fields**    | A client cannot set or change `endpointCount`, `quotas` or `seeded` on a user document               |
+| **Account tier**             | A guest cannot mark their own document as a registered account                                       |
+| **Endpoint creation**        | Clients cannot create endpoints; the API does, after checking the limit (10 for guests, 50 for registered users) |
 | **Execution write lockdown** | Clients cannot write executions; only the server can                                                 |
 | **Input validation**         | Endpoint names must be non-empty strings of at most 100 characters; scripts are limited to 65,536    |
-| **Server-only collections**  | `report_history` and `report_quotas` have no client rules                                            |
+| **Server-only collections**  | `report_history`, `report_quotas` and `webhook_quotas` have no client rules                                     |
 
 The rules tests in `client/src/__tests__/firestore.rules.spec.ts` run against the Firestore emulator. They do not cover the chat subcollections.
 
 ### Script Sandboxing
 
-User-defined webhook response scripts run in a Deno Worker created with seven permissions set to `false` in `server/services/script-runner.ts`:
+User-defined webhook response scripts each run in their own Deno process, started by `server/workers/run-script.sh` without any permission:
 
 | Permission            | Status  |
 |-----------------------|---------|
@@ -384,9 +383,14 @@ On top of the permissions:
 - Scripts run as a strict-mode async function. `Deno`, `fetch`, `globalThis` and ten other globals are shadowed as `undefined`. This is defence in depth, and the Deno permissions are the main boundary.
 - Scripts containing `import(`, `import` followed by whitespace, or `require(` are rejected.
 - A script is limited to 65,536 bytes. A request body passed to it is cut at 1 MiB, and a reply body over 1 MiB fails the run.
-- Reply headers are sanitised: invalid names and non-string values are dropped, and `set-cookie` and the two CORS `access-control-allow-*` headers are removed.
+- The process answers with one line of JSON, and the server refuses anything longer than 2.2 million characters before it parses it. The status, headers, body type and body size are all checked in the server.
+- Reply headers are sanitised: invalid names and non-string values are dropped, and `set-cookie`, the two CORS `access-control-allow-*` headers and the headers that act on a whole origin (`alt-svc`, `clear-site-data`, `nel`, `report-to`, `service-worker-allowed`) are removed. So are the framing headers such as `content-length`, the sign-in headers such as `www-authenticate`, and `refresh`. More than 50 headers, or 16,384 characters of them, fail the run.
 
-**Timeouts.** A 5-second timer inside the Worker stops scripts that await. A script that never yields cannot be stopped by that timer, so the server also terminates the Worker after 10 seconds.
+**Timeouts.** A 5-second timer inside the process stops scripts that await. A script that never yields cannot be stopped by that timer, so the server also kills the process after 10 seconds.
+
+**Concurrency.** Each server instance runs at most 20 scripts at once. A webhook that arrives when every place is taken gets status 503 with `Retry-After: 3`, and is still logged. A script keeps its place until its process has ended. On one CPU an instance runs about 40 short scripts a second.
+
+**Memory.** One script can use a 64 MiB heap. A script that goes over stops its own process, and the server keeps answering. Memory outside the heap, such as typed arrays, has no limit of its own. When it fills the container, the Linux kernel ends a script before the server.
 
 **Failures.** If a script fails or times out, the caller receives status 500 with `{"error":"Script execution failed"}`. The endpoint's default reply is not used. It applies only when the endpoint has no script.
 
@@ -406,11 +410,14 @@ Configured in `firebase.json` and applied by Firebase Hosting:
 
 The Deno server adds its own security headers to every response, including `X-Content-Type-Options`, `X-Frame-Options`, `Strict-Transport-Security` and `Cache-Control: no-store`.
 
+Every reply under `/w/` also carries `Content-Security-Policy: sandbox`, set after the script's own headers. A browser that opens a webhook address shows HTML without running its scripts or forms, and treats the page as a separate origin from the app. API clients ignore the header, so an endpoint can still return any content type.
+
 ### API Server Security
 
 - **CORS** applies to `/api/*`. Allowed origins come from `ALLOWED_ORIGINS`. The default is `http://localhost:5173` and `http://localhost:3000`.
 - **Token verification.** `/api/auth/me`, `/api/auth/seed`, `/api/endpoints/*` and `/api/reports/*` require a Firebase ID token. The server checks its RS256 signature against Google's certificates, then the expiry, issuer, audience and subject.
-- **Webhook receiver** (`/w/*`) is intentionally public -- it must accept requests from any external system. It is limited to 100 requests a minute per endpoint and 1 MiB per body.
+- **Webhook receiver** (`/w/*`) is intentionally public -- it must accept requests from any external system. It is limited to 100 requests a minute per endpoint, the owner's daily limit, and 1 MiB per body.
+- **Body size.** Every request body, on `/api/*` and `/w/*`, is limited to 1 MiB. The server counts the bytes as they arrive and stops reading past the limit, so a request that does not declare its length cannot fill the memory.
 - **Internal routes** (`/api/internal/*`) need an OIDC token from the scheduler's service account. The server checks the signature, issuer, audience (`INTERNAL_OIDC_AUDIENCE`) and email (`INTERNAL_SCHEDULER_EMAIL`). If either variable is empty, every token is rejected. When `K_SERVICE` is not set (local development), the routes accept every request.
 - **Email link route** sends at most one link per address every 60 seconds.
 
@@ -418,13 +425,11 @@ The Deno server adds its own security headers to every response, including `X-Co
 
 ## Known Limits
 
-- **Daily execution quota is not enforced.** `quotas.maxExecutionsPerDay` (100 for guests, 10,000 for registered users) is stored on the user document, but no code counts requests against it.
-- **Endpoint limits are not yet enforced on every path.** The limits are 10 endpoints for guests and 50 for registered users.
-- **No per-Worker memory or CPU limit.** Scripts are limited by size and time only, and a new Worker is created for every request that has a script.
+- **A new guest account starts with new limits.** Anonymous accounts are free to create, so the guest limits hold for one account, not for one person.
+- **Scripts share the memory of the instance.** When many large scripts fill it, the Linux kernel ends scripts before the server. This was tested in a 512 MiB container, not on Cloud Run.
+- **The script cap is shared.** All endpoints on an instance use the same 20 places, so one busy endpoint can take them from the others.
 - **Rate limits are per server instance.** The webhook limit, the reporting spacing and the email-link limit are held in memory on each Cloud Run instance.
-- **Counters are not maintained.** Nothing increments `totalExecutions` or `usedExecutionsToday`. The dashboard card for an endpoint shows `totalExecutions`.
-- **Deleting an endpoint in the web app removes only the endpoint document.** Its executions go with the 30-day cleanup.
-- **The cleanup resets quotas for the first 1,000 users only.**
+- **Counters are not maintained.** Nothing increments `totalExecutions`. The dashboard card for an endpoint shows `totalExecutions`.
 - **End-to-end tests do not run in CI.** See the [Scripts Reference](#scripts-reference).
 
 ---
@@ -507,14 +512,14 @@ hooklab/
       bigquery.ts                  #   BigQuery queries and execution streaming
       gemini.ts                    #   Vertex AI calls and the reporting prompt
       report-quota.ts              #   Daily reporting quota
-      script-runner.ts             #   Sandboxed Deno Worker script execution
+      script-runner.ts             #   Starts and stops script processes
       errors.ts                    #   Error classes
     templates/
       sign-in-email.ts             #   Email link message
     utils/                         #   JWT and certificate checks, validators, sanitizers, SQL assembler, quota, CSV
     workers/
-      sandbox.worker.ts            #   Isolated worker for user script execution
-      sandbox-utils.ts             #   Helpers for the worker
+      run-script.sh                #   Starts a script process with its limits
+      script-process.ts            #   Runs one user script
 
   diagrams/                        # Mermaid sources and SVG renders
   specs/                           # Numbered design documents (001-024)
@@ -558,7 +563,7 @@ hooklab/
 | `npm run test:watch`              | Run client tests in watch mode inside a Firestore emulator                                                       |
 | `npm run test:coverage`           | Generate a client coverage report inside a Firestore emulator                                                    |
 | `deno task test:server`           | Run the server tests that need no emulator (all server tests except `routes/__tests__/seed-fix.test.ts`)         |
-| `deno task test:server:emulator`  | Run every server test; needs a Firestore emulator on port 8080 (`npm test` uses this)                            |
+| `deno task test:server:emulator`  | Run `routes/__tests__/seed-fix.test.ts`, the one server test that needs a Firestore emulator on port 8080        |
 | `cd client && npm test`           | Run the client unit tests directly; the rules tests in that run need a Firestore emulator                        |
 | `cd client && npm run test:watch` | Run client tests in watch mode                                                                                   |
 | `cd client && npm run test:e2e`   | Run the Playwright end-to-end tests (also `test:e2e:ui` and `test:e2e:headed`)                                   |
@@ -667,7 +672,7 @@ The `Dockerfile` runs Deno as the non-root `deno` user with limited permissions:
 - `--allow-net` -- serve HTTP requests and call Google APIs
 - `--allow-env` -- read PORT and configuration
 - `--allow-read=/app` -- load server source files only
-- `--unstable-worker-options` -- enable sandboxed Workers for script execution
+- `--allow-run=/app/server/workers/run-script.sh` -- start the process that runs a user script, and no other program
 
 ### CI/CD (GitHub Actions)
 
@@ -683,7 +688,7 @@ This repository holds no Terraform. The infrastructure is defined in the separat
 
 The server exposes two internal routes, both verified with an OIDC token:
 
-- `POST /api/internal/cleanup` deletes executions older than 30 days and resets `quotas.usedExecutionsToday` to 0 for up to 1,000 users.
+- `POST /api/internal/cleanup` deletes executions older than 30 days and the webhook counts of earlier days.
 - `POST /api/internal/aggregate` reads up to 10,000 of today's executions and writes one `analytics/{YYYYMMDD}` document.
 
 The schedule that calls them is not defined in this repository.

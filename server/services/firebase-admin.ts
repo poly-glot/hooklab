@@ -12,7 +12,6 @@
 import {
   DEFAULT_BODY,
   DEFAULT_CONTENT_TYPE,
-  DEFAULT_SCRIPT,
   DEFAULT_STATUS_CODE,
   FIRESTORE_DB,
   FIRESTORE_EMULATOR_HOST,
@@ -126,48 +125,72 @@ function docPath(collection: string, docId: string): string {
   return `projects/${PROJECT_ID}/databases/${FIRESTORE_DB}/documents/${collection}/${docId}`;
 }
 
-/**
- * Atomically increments numeric fields on a document via the Firestore
- * commit API. Upserts the document with `initial` (only used if the doc
- * doesn't exist yet — `update` paired with the `updateTransforms` runs
- * a single atomic write).
- *
- * Use this in place of read-modify-write for counters where lost updates
- * matter (e.g. quota tracking under concurrent requests).
- */
+export interface DocumentWrite {
+  collection: string;
+  docId: string;
+  data: Record<string, unknown>;
+}
+
+export interface DocumentDelete {
+  collection: string;
+  deletedId: string;
+}
+
+interface GuardedUpdate extends DocumentWrite {
+  knownUpdateTime: string | null;
+}
+
+interface CommitResult {
+  transformResults?: { integerValue: string }[];
+}
+
+function toWrite({ collection, docId, data }: DocumentWrite) {
+  return {
+    update: {
+      name: docPath(collection, docId),
+      fields: objectToFields(data),
+    },
+  };
+}
+
+function toWriteOrDelete(change: DocumentWrite | DocumentDelete) {
+  if ("docId" in change) return toWrite(change);
+
+  return {
+    delete: docPath(change.collection, change.deletedId),
+    currentDocument: { exists: true },
+  };
+}
+
+function toPartialWrite(write: DocumentWrite) {
+  return {
+    ...toWrite(write),
+    updateMask: { fieldPaths: Object.keys(write.data) },
+  };
+}
+
+async function commit(writes: unknown[]): Promise<Response> {
+  return await fetch(commitUrl(), {
+    method: "POST",
+    headers: await authHeaders(),
+    body: JSON.stringify({ writes }),
+  });
+}
+
 export async function incrementFields(
   collection: string,
   docId: string,
   initial: Record<string, unknown>,
   increments: Record<string, number>,
-): Promise<void> {
-  const headers = await authHeaders();
-  const body = {
-    writes: [
-      {
-        update: {
-          name: docPath(collection, docId),
-          fields: objectToFields(initial),
-        },
-        // Only set initial fields on first write; subsequent writes only
-        // run the transforms. The updateMask makes this an upsert that
-        // doesn't clobber the counter values being incremented.
-        updateMask: { fieldPaths: Object.keys(initial) },
-        updateTransforms: Object.entries(increments).map((
-          [fieldPath, delta],
-        ) => ({
-          fieldPath,
-          increment: { integerValue: String(delta) },
-        })),
-      },
-    ],
-  };
-
-  const res = await fetch(commitUrl(), {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-  });
+): Promise<Record<string, number>> {
+  const fieldPaths = Object.keys(increments);
+  const res = await commit([{
+    ...toPartialWrite({ collection, docId, data: initial }),
+    updateTransforms: fieldPaths.map((fieldPath) => ({
+      fieldPath,
+      increment: { integerValue: String(increments[fieldPath]) },
+    })),
+  }]);
 
   if (!res.ok) {
     const err = await res.text();
@@ -175,38 +198,61 @@ export async function incrementFields(
       `[FirebaseAdmin] incrementFields ${collection}/${docId} failed: ${res.status} ${err}`,
     );
   }
-  await res.body?.cancel();
+
+  const { writeResults } = await res.json() as { writeResults: CommitResult[] };
+  const totals = writeResults[0].transformResults ?? [];
+  return Object.fromEntries(
+    fieldPaths.map((fieldPath, index) => [
+      fieldPath,
+      Number(totals[index].integerValue),
+    ]),
+  );
 }
 
 /**
  * Atomically writes multiple documents using Firestore commit API.
  * Each write is an "update" (upsert) with the full document fields.
  */
-export async function batchWrite(
-  writes: Array<
-    { collection: string; docId: string; data: Record<string, unknown> }
-  >,
-): Promise<void> {
-  const headers = await authHeaders();
-  const body = {
-    writes: writes.map((w) => ({
-      update: {
-        name: docPath(w.collection, w.docId),
-        fields: objectToFields(w.data),
-      },
-    })),
-  };
-
-  const res = await fetch(commitUrl(), {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-  });
+export async function batchWrite(writes: DocumentWrite[]): Promise<void> {
+  const res = await commit(writes.map(toWrite));
 
   if (!res.ok) {
     const err = await res.text();
     throw new Error(`[FirebaseAdmin] batchWrite failed: ${res.status} ${err}`);
   }
+  await res.body?.cancel();
+}
+
+const LOST_RACE_STATUSES = new Set([
+  "ABORTED",
+  "ALREADY_EXISTS",
+  "FAILED_PRECONDITION",
+  "NOT_FOUND",
+]);
+
+export async function writeIfUnchanged(
+  guard: GuardedUpdate,
+  changes: (DocumentWrite | DocumentDelete)[],
+): Promise<boolean> {
+  const currentDocument = guard.knownUpdateTime === null
+    ? { exists: false }
+    : { updateTime: guard.knownUpdateTime };
+  const res = await commit([
+    { ...toPartialWrite(guard), currentDocument },
+    ...changes.map(toWriteOrDelete),
+  ]);
+  if (res.ok) {
+    await res.body?.cancel();
+    return true;
+  }
+
+  const body = await res.text();
+  const { error } = JSON.parse(body);
+  if (LOST_RACE_STATUSES.has(error?.status)) return false;
+
+  throw new Error(
+    `[FirebaseAdmin] writeIfUnchanged failed: ${res.status} ${body}`,
+  );
 }
 
 // ── Document CRUD ───────────────────────────────────────────────────
@@ -234,6 +280,28 @@ export async function getDocument(
     );
     return null;
   }
+}
+
+export async function getVersionedDocument(
+  collection: string,
+  docId: string,
+): Promise<{ data: Record<string, unknown>; updateTime: string } | null> {
+  const res = await fetch(docUrl(collection, docId), {
+    headers: await authHeaders(),
+  });
+  if (res.status === 404) {
+    await res.body?.cancel();
+    return null;
+  }
+  if (!res.ok) {
+    throw new Error(
+      `[FirebaseAdmin] getVersionedDocument ${collection}/${docId} failed: ${res.status} ${await res
+        .text()}`,
+    );
+  }
+
+  const { fields, updateTime } = await res.json();
+  return { data: fieldsToObject(fields ?? {}), updateTime };
 }
 
 /**
@@ -441,6 +509,13 @@ export async function runQuery(
     body: JSON.stringify({ structuredQuery }),
   });
 
+  if (!res.ok) {
+    throw new Error(
+      `[FirebaseAdmin] runQuery ${collection} failed: ${res.status} ${await res
+        .text()}`,
+    );
+  }
+
   const results = await res.json();
   if (!Array.isArray(results)) return [];
 
@@ -517,44 +592,11 @@ export async function getEndpointsByUser(
   return results.map(toEndpoint);
 }
 
-/**
- * Creates a new endpoint document in Firestore.
- */
-export async function createEndpoint(
-  userId: string,
-  name: string,
-  script?: string,
-): Promise<FirestoreEndpoint> {
-  const now = fsNow();
-
-  const data = {
-    name,
-    userId,
-    script: script ?? DEFAULT_SCRIPT,
-    isActive: true,
-    defaultStatusCode: DEFAULT_STATUS_CODE,
-    defaultContentType: DEFAULT_CONTENT_TYPE,
-    defaultBody: DEFAULT_BODY,
-    totalExecutions: 0,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  const id = await createDocument("endpoints", data);
-
-  return {
-    id,
-    name,
-    userId,
-    script: script ?? DEFAULT_SCRIPT,
-    isActive: true,
-    defaultStatusCode: DEFAULT_STATUS_CODE,
-    defaultContentType: DEFAULT_CONTENT_TYPE,
-    defaultBody: DEFAULT_BODY,
-    totalExecutions: 0,
-    createdAt: now.iso,
-    updatedAt: now.iso,
-  };
+export async function countEndpoints(userId: string): Promise<number> {
+  const owned = await runQuery("endpoints", [
+    { field: "userId", op: "EQUAL", value: userId },
+  ]);
+  return owned.length;
 }
 
 export async function updateEndpointFields(
@@ -567,10 +609,6 @@ export async function updateEndpointFields(
     updatedAt: fsNow(),
   });
   return getEndpoint(endpointId);
-}
-
-export async function deleteEndpointDoc(endpointId: string): Promise<void> {
-  await deleteDocument("endpoints", endpointId);
 }
 
 // ── Execution / request log operations ──────────────────────────────

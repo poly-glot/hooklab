@@ -8,8 +8,8 @@
 import { Hono } from "hono";
 import {
   MAX_REQUESTS_PER_MINUTE,
-  MAX_WEBHOOK_BODY_SIZE,
   RATE_LIMIT_WINDOW,
+  SCRIPT_RETRY_AFTER_SECONDS,
 } from "../config.ts";
 import {
   getEndpoint,
@@ -17,12 +17,14 @@ import {
 } from "../services/firebase-admin.ts";
 import { streamExecutionToBigQuery } from "../services/bigquery.ts";
 import { runScript } from "../services/script-runner.ts";
+import { reserveWebhook } from "../services/webhook-quota.ts";
+import { sanitizeHeaders, sanitizeStatusCode } from "../utils/sanitizers.ts";
 import type { RateLimitEntry } from "../types.ts";
 
 const webhooks = new Hono();
 
 /** HTTP status codes that must not include a response body. */
-const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 // Simple rate limiter per endpoint
 const endpointRateLimits = new Map<string, RateLimitEntry>();
@@ -71,32 +73,20 @@ webhooks.all("/:endpointId", async (c) => {
   const headers = Object.fromEntries(c.req.raw.headers);
   const query = Object.fromEntries(new URL(url).searchParams);
 
-  // Check Content-Length before reading body to prevent buffering multi-GB
-  // requests into memory. Attackers could OOM the server without this.
-  const contentLength = parseInt(c.req.header("content-length") || "0", 10);
-  if (contentLength > MAX_WEBHOOK_BODY_SIZE) {
-    return c.json({ error: "Request body too large" }, 413);
-  }
+  const body = await c.req.text();
 
-  let body = "";
-  try {
-    body = await c.req.text();
-    // Still check actual byte length — Content-Length can be spoofed low.
-    // Use TextEncoder to get byte count, not .length which is UTF-16 code units.
-    if (new TextEncoder().encode(body).byteLength > MAX_WEBHOOK_BODY_SIZE) {
-      return c.json({ error: "Request body too large" }, 413);
-    }
-  } catch {
-    // No body
+  const quotaError = await reserveWebhook(endpoint.userId);
+  if (quotaError) {
+    return c.json({ error: quotaError }, 429);
   }
 
   const ip = c.req.header("x-forwarded-for") ?? "unknown";
 
   // Execute user script if available
-  let responseStatus = endpoint.defaultStatusCode;
-  let responseHeaders: Record<string, string> = {
+  let responseStatus = sanitizeStatusCode(endpoint.defaultStatusCode);
+  let responseHeaders = sanitizeHeaders({
     "Content-Type": endpoint.defaultContentType,
-  };
+  });
   let responseBody = endpoint.defaultBody;
 
   if (endpoint.script?.trim()) {
@@ -112,6 +102,15 @@ webhooks.all("/:endpointId", async (c) => {
       responseStatus = result.response.status;
       responseHeaders = result.response.headers;
       responseBody = result.response.body;
+    } else if (result.busy) {
+      responseBody = JSON.stringify({
+        error: "Too many scripts are running. Try again in a moment.",
+      });
+      responseStatus = 503;
+      responseHeaders = {
+        "Content-Type": "application/json",
+        "Retry-After": String(SCRIPT_RETRY_AFTER_SECONDS),
+      };
     } else if (!result.success) {
       console.error(
         `[ScriptError] endpoint=${endpointId}: ${result.error}`,

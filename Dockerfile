@@ -5,15 +5,11 @@ FROM denoland/deno:alpine-2.5.6
 
 WORKDIR /app
 
-# Copy dependency manifests first for cache-friendly layers
 COPY deno.json deno.lock* ./
-COPY server/deno.json ./server/
-
-# Cache dependencies
-RUN deno install --entrypoint server/main.ts || true
-
-# Copy server source
 COPY server/ ./server/
+
+RUN deno install --entrypoint server/main.ts \
+  && chown -R root:root /deno-dir
 
 # Cloud Run injects PORT (default 8080)
 ENV PORT=8080
@@ -25,5 +21,5 @@ CMD ["deno", "run", \
      "--allow-net", \
      "--allow-env", \
      "--allow-read=/app", \
-     "--unstable-worker-options", \
+     "--allow-run=/app/server/workers/run-script.sh", \
      "server/main.ts"]

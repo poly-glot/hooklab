@@ -66,8 +66,8 @@ export const MAX_BODY_LENGTH = 10_000;
 /** Maximum default content type length (characters) */
 export const MAX_CONTENT_TYPE_LENGTH = 200;
 
-/** Maximum incoming webhook body size (bytes) - 1 MB */
-export const MAX_WEBHOOK_BODY_SIZE = 1_048_576;
+/** Maximum incoming request body size (bytes) - 1 MB */
+export const MAX_INCOMING_BODY_SIZE = 1_048_576;
 
 /** Maximum request body size for sandbox (bytes) - 1 MB */
 export const MAX_REQUEST_BODY_SIZE = 1_048_576;
@@ -75,13 +75,18 @@ export const MAX_REQUEST_BODY_SIZE = 1_048_576;
 /** Maximum response body size from sandbox (bytes) - 1 MB */
 export const MAX_RESPONSE_BODY_SIZE = 1_048_576;
 
+export const MAX_SCRIPT_MESSAGE_LENGTH = 2_200_000;
+
+export const MAX_SCRIPT_ERROR_LENGTH = 500;
+
 // ── Timeouts & Rate Limits ─────────────────────────────────────────
 
-/** Script execution timeout in worker (milliseconds) - 10 seconds */
+/** Time before a script process is killed (milliseconds) - 10 seconds */
 export const SCRIPT_GLOBAL_TIMEOUT = 10_000;
 
-/** Script execution timeout inside worker (milliseconds) - 5 seconds */
-export const SCRIPT_WORKER_TIMEOUT = 5_000;
+export const MAX_CONCURRENT_SCRIPTS = 20;
+
+export const SCRIPT_RETRY_AFTER_SECONDS = 3;
 
 /** Rate limit window duration (milliseconds) - 1 minute */
 export const RATE_LIMIT_WINDOW = 60_000;
@@ -97,12 +102,6 @@ export const KEY_CACHE_DEFAULT_TTL = 3_600_000;
 
 /** Token expiry leeway for clock skew (seconds) - 5 minutes */
 export const TOKEN_EXPIRY_LEEWAY = 300;
-
-// ── HTTP Status Codes ──────────────────────────────────────────────
-
-/** Valid HTTP status code range */
-export const STATUS_CODE_MIN = 100;
-export const STATUS_CODE_MAX = 599;
 
 // ── External URLs ──────────────────────────────────────────────────
 
@@ -192,6 +191,10 @@ export const REPORT_QUOTAS = {
   registered: { maxQueriesPerDay: 50, maxBytesPerDay: 5 * 1024 * 1024 * 1024 },
 } as const;
 
+export const WEBHOOKS_PER_DAY = { guest: 100, registered: 10_000 } as const;
+
+export const MAX_ENDPOINTS = { guest: 10, registered: 50 } as const;
+
 /** Min spacing between report queries per user (denial-of-wallet floor). */
 export const REPORT_RATE_LIMIT_MS = 2000;
 
@@ -216,18 +219,6 @@ export const DURATION_DAYS: Record<string, number> = {
   "180d": 180,
 };
 
-// ── Validation Patterns ────────────────────────────────────────────
-
-/** Regex pattern for safe HTTP header names */
-export const SAFE_HEADER_NAME_PATTERN = /^[a-zA-Z0-9\-]+$/;
-
-/** Blocked HTTP headers that could enable security attacks */
-export const BLOCKED_HEADERS = [
-  "set-cookie",
-  "access-control-allow-origin",
-  "access-control-allow-credentials",
-] as const;
-
 // ── Security Headers ───────────────────────────────────────────────
 
 /** Security headers to apply to all responses */
@@ -239,6 +230,10 @@ export const SECURITY_HEADERS = {
   "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
   "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
   "Cache-Control": "no-store",
+} as const;
+
+export const WEBHOOK_SECURITY_HEADERS = {
+  "Content-Security-Policy": "sandbox",
 } as const;
 
 // ── CORS Configuration ─────────────────────────────────────────────

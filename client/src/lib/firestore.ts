@@ -1,11 +1,9 @@
 import {
   collection,
   doc,
-  addDoc,
   getDoc,
   getDocs,
   updateDoc,
-  deleteDoc,
   setDoc,
   query,
   where,
@@ -13,7 +11,6 @@ import {
   limit,
   onSnapshot,
   serverTimestamp,
-  increment,
   Timestamp,
   type DocumentData,
   type QuerySnapshot,
@@ -80,8 +77,6 @@ export async function createUserDocument(
   const userRef = doc(usersCol, uid);
   const snap = await getDoc(userRef);
 
-  // Essential profile fields — always set via merge so they exist even
-  // if the server seed created the doc first with only seeded+endpointCount.
   const profileData: Record<string, unknown> = {
     email,
     isAnonymous,
@@ -89,40 +84,17 @@ export async function createUserDocument(
     lastLoginAt: serverTimestamp(),
   };
 
-  const existingData = snap.exists() ? snap.data() : null;
-
-  if (!existingData) {
-    // Brand-new user — set all fields including createdAt, endpointCount, quotas
+  if (!snap.exists()) {
     profileData.createdAt = serverTimestamp();
-    profileData.endpointCount = 0;
-    profileData.quotas = {
-      maxEndpoints: isAnonymous ? 10 : 50,
-      maxExecutionsPerDay: isAnonymous ? 100 : 10000,
-      usedExecutionsToday: 0,
-    };
-  } else if (!existingData.quotas) {
-    // Doc exists (e.g. seed ran first) but missing quotas — backfill.
-    // This is safe because the Firestore update rule allows setting quotas
-    // when the existing doc has no quotas field.
-    profileData.quotas = {
-      maxEndpoints: isAnonymous ? 10 : 50,
-      maxExecutionsPerDay: isAnonymous ? 100 : 10000,
-      usedExecutionsToday: 0,
-    };
   }
-  // If quotas already exists, we don't touch it — Firestore rules prevent
-  // clients from changing maxEndpoints/maxExecutionsPerDay.
 
-  // merge: true preserves fields set by the seed (seeded, endpointCount,
-  // createdAt) while backfilling any missing profile fields.
   await setDoc(userRef, profileData, { merge: true });
 }
 
 /**
  * Upgrades a guest user document to a registered account.
  *
- * Updates email, isAnonymous, displayName, and quotas to registered-tier
- * values. Called after linkWithCredential succeeds.
+ * Updates email, isAnonymous and displayName. Called after linkWithCredential succeeds.
  */
 export async function upgradeUserDocument(
   uid: string,
@@ -134,11 +106,6 @@ export async function upgradeUserDocument(
     isAnonymous: false,
     displayName: email.split("@")[0],
     lastLoginAt: serverTimestamp(),
-    quotas: {
-      maxEndpoints: 50,
-      maxExecutionsPerDay: 10000,
-      usedExecutionsToday: 0,
-    },
   });
 }
 
@@ -156,9 +123,12 @@ export async function getUserDocument(
   };
 }
 
-export async function updateLastLogin(uid: string): Promise<void> {
+export async function updateLastLogin(
+  uid: string,
+  isAnonymous: boolean,
+): Promise<void> {
   const userRef = doc(usersCol, uid);
-  await updateDoc(userRef, { lastLoginAt: serverTimestamp() });
+  await updateDoc(userRef, { isAnonymous, lastLoginAt: serverTimestamp() });
 }
 
 // ── Endpoint operations ───────────────────────────────────────────
@@ -183,47 +153,6 @@ export async function getEndpoint(
   return docToEndpoint(snap.id, snap.data());
 }
 
-export async function createEndpoint(
-  userId: string,
-  name: string
-): Promise<Endpoint> {
-  const defaultScript = `// Access the incoming request via the 'request' object:
-// - request.method (string)
-// - request.headers (object)
-// - request.query (object)
-// - request.body (string)
-// - request.url (string)
-//
-// Return a response object:
-return {
-  status: 200,
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ ok: true, timestamp: Date.now() })
-};`;
-
-  const docRef = await addDoc(endpointsCol, {
-    name,
-    userId,
-    script: defaultScript,
-    isActive: true,
-    defaultStatusCode: 200,
-    defaultContentType: "application/json",
-    defaultBody: '{"ok": true}',
-    totalExecutions: 0,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  // Increment endpointCount so Firestore rules can enforce guest quota
-  const userRef = doc(usersCol, userId);
-  await updateDoc(userRef, { endpointCount: increment(1) }).catch(() => {
-    // Non-critical — quota enforcement is best-effort client-side
-  });
-
-  const snap = await getDoc(docRef);
-  return docToEndpoint(snap.id, snap.data() ?? {});
-}
-
 export async function updateEndpoint(
   endpointId: string,
   data: Partial<
@@ -240,23 +169,6 @@ export async function updateEndpoint(
   });
   const snap = await getDoc(ref);
   return docToEndpoint(snap.id, snap.data() ?? {});
-}
-
-export async function deleteEndpoint(
-  endpointId: string,
-  userId?: string
-): Promise<void> {
-  const ref = doc(endpointsCol, endpointId);
-  await deleteDoc(ref);
-
-  // Decrement endpointCount to free quota
-  const uid = userId || auth.currentUser?.uid;
-  if (uid) {
-    const userRef = doc(usersCol, uid);
-    await updateDoc(userRef, { endpointCount: increment(-1) }).catch(() => {
-      // Non-critical — quota enforcement is best-effort client-side
-    });
-  }
 }
 
 // ── Execution / request log operations ────────────────────────────

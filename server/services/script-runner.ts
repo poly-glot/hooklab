@@ -1,33 +1,145 @@
 /**
  * Script Runner Service
  *
- * Executes user scripts inside a sandboxed Deno Worker with restricted permissions.
+ * Executes each user script in its own Deno process with no permissions.
  * Provides isolation, timeout enforcement, and resource limits.
  */
 
 import {
+  MAX_CONCURRENT_SCRIPTS,
   MAX_REQUEST_BODY_SIZE,
+  MAX_RESPONSE_BODY_SIZE,
+  MAX_SCRIPT_ERROR_LENGTH,
   MAX_SCRIPT_LENGTH,
+  MAX_SCRIPT_MESSAGE_LENGTH,
   SCRIPT_GLOBAL_TIMEOUT,
 } from "../config.ts";
-import type { ScriptRequest, ScriptResult } from "../types.ts";
+import type { ScriptInput, ScriptRequest, ScriptResult } from "../types.ts";
+import {
+  exceedsHeaderLimits,
+  sanitizeHeaders,
+  sanitizeStatusCode,
+} from "../utils/sanitizers.ts";
 
-/**
- * Executes a user script in a sandboxed worker.
- *
- * Creates an isolated Deno Worker with no permissions, runs the script with
- * the provided request data, and enforces global timeout. The worker is
- * terminated after execution completes or times out.
- *
- * @param script - User JavaScript code to execute
- * @param request - Request data to pass to the script
- * @returns Script execution result with response or error
- */
+const SCRIPT_COMMAND = new URL("../workers/run-script.sh", import.meta.url);
+
+let runningScripts = 0;
+
+function failure(error: unknown): ScriptResult {
+  return {
+    success: false,
+    error: typeof error === "string"
+      ? error.slice(0, MAX_SCRIPT_ERROR_LENGTH)
+      : "Script execution error",
+  };
+}
+
+function parseMessage(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+export function readScriptMessage(message: string): ScriptResult {
+  if (message.length > MAX_SCRIPT_MESSAGE_LENGTH) {
+    return failure("Script response is too large");
+  }
+
+  const { success, response, error } = Object(parseMessage(message));
+  if (success !== true) return failure(error);
+
+  const { status, headers, body } = Object(response);
+  if (typeof body !== "string") {
+    return failure("Script returned no readable response body");
+  }
+
+  const bodyBytes = new TextEncoder().encode(body).length;
+  if (bodyBytes > MAX_RESPONSE_BODY_SIZE) {
+    return failure(
+      `Response body too large (${bodyBytes} bytes, max ${MAX_RESPONSE_BODY_SIZE} bytes)`,
+    );
+  }
+
+  if (exceedsHeaderLimits(headers)) {
+    return failure("Response headers are too large");
+  }
+
+  return {
+    success: true,
+    response: {
+      status: sanitizeStatusCode(status),
+      headers: sanitizeHeaders(headers),
+      body,
+    },
+  };
+}
+
+async function readFirstLine(
+  stream: ReadableStream<Uint8Array>,
+): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "";
+
+  for await (const chunk of stream) {
+    const part = decoder.decode(chunk, { stream: true });
+    text += part;
+    if (part.includes("\n") || text.length > MAX_SCRIPT_MESSAGE_LENGTH) break;
+  }
+
+  return text.split("\n", 1)[0];
+}
+
+function kill(process: Deno.ChildProcess): void {
+  try {
+    process.kill("SIGKILL");
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+}
+
+async function runInProcess(input: ScriptInput): Promise<ScriptResult> {
+  const process = new Deno.Command(SCRIPT_COMMAND, {
+    clearEnv: true,
+    env: {
+      DENO_LIBRARY_PATH: Deno.env.get("LD_LIBRARY_PATH") ?? "",
+      PATH: Deno.env.get("PATH") ?? "",
+    },
+    stderr: "null",
+    stdin: "piped",
+    stdout: "piped",
+  }).spawn();
+  const delivery = new Blob([JSON.stringify(input)]).stream()
+    .pipeTo(process.stdin)
+    .catch(() => {});
+
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    kill(process);
+  }, SCRIPT_GLOBAL_TIMEOUT);
+
+  try {
+    const message = await readFirstLine(process.stdout);
+
+    return timedOut
+      ? failure(
+        `Script execution timed out (${SCRIPT_GLOBAL_TIMEOUT / 1000}s limit)`,
+      )
+      : readScriptMessage(message);
+  } finally {
+    clearTimeout(timeout);
+    kill(process);
+    await Promise.all([delivery, process.status]);
+  }
+}
+
 export async function runScript(
   script: string,
   request: ScriptRequest
 ): Promise<ScriptResult> {
-  // Pre-validate inputs before spawning a worker
+  // Pre-validate inputs before starting a process
   if (!script || typeof script !== "string") {
     return { success: false, error: "Script is empty or invalid" };
   }
@@ -46,68 +158,17 @@ export async function runScript(
     };
   }
 
-  return new Promise((resolve) => {
-    let worker: Worker | null = null;
-    let resolved = false;
+  if (runningScripts >= MAX_CONCURRENT_SCRIPTS) {
+    return { ...failure("Too many scripts are running"), busy: true };
+  }
+  runningScripts++;
 
-    const safeResolve = (result: ScriptResult) => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timeout);
-      if (worker) {
-        try { worker.terminate(); } catch { /* ignore */ }
-        worker = null;
-      }
-      resolve(result);
-    };
-
-    // Global timeout: kill worker after configured timeout
-    const timeout = setTimeout(() => {
-      safeResolve({
-        success: false,
-        error: `Script execution timed out (${SCRIPT_GLOBAL_TIMEOUT / 1000}s limit)`,
-      });
-    }, SCRIPT_GLOBAL_TIMEOUT);
-
-    try {
-      worker = new Worker(
-        new URL("../workers/sandbox.worker.ts", import.meta.url).href,
-        {
-          type: "module",
-          // @ts-ignore: Deno-specific worker options for sandboxing
-          deno: {
-            permissions: {
-              net: false,
-              read: false,
-              write: false,
-              env: false,
-              run: false,
-              ffi: false,
-              sys: false,
-            },
-          },
-        },
-      );
-
-      worker.onmessage = (event: MessageEvent<ScriptResult>) => {
-        safeResolve(event.data);
-      };
-
-      worker.onerror = (event: ErrorEvent) => {
-        event.preventDefault();
-        safeResolve({
-          success: false,
-          error: "Script execution error", // Don't leak internal worker error details
-        });
-      };
-
-      // Send the script and request data to the worker
-      worker.postMessage({ script, request });
-    } catch (error: unknown) {
-      const message = error instanceof Error
-        ? error.message
-        : "Failed to start sandbox worker";
-      safeResolve({ success: false, error: message });
-    }
-  });
+  try {
+    return await runInProcess({ script, request });
+  } catch (error) {
+    console.error("[ScriptRunner] Could not run the script process:", error);
+    return failure(null);
+  } finally {
+    runningScripts--;
+  }
 }
