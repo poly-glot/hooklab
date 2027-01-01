@@ -383,8 +383,8 @@ On top of the permissions:
 - Scripts run as a strict-mode async function. `Deno`, `fetch`, `globalThis` and ten other globals are shadowed as `undefined`. This is defence in depth, and the Deno permissions are the main boundary.
 - Scripts containing `import(`, `import` followed by whitespace, or `require(` are rejected.
 - A script is limited to 65,536 bytes. A request body passed to it is cut at 1 MiB, and a reply body over 1 MiB fails the run.
-- The server checks the message the Worker sends back, because a script can post its own. The status, headers, body type and body size are all checked outside the Worker.
-- Reply headers are sanitised: invalid names and non-string values are dropped, and `set-cookie`, the two CORS `access-control-allow-*` headers and the headers that act on a whole origin (`alt-svc`, `clear-site-data`, `nel`, `report-to`, `service-worker-allowed`) are removed.
+- The Worker sends its result as one JSON string, and the server refuses anything longer than 2.2 million characters before it parses it. The status, headers, body type and body size are all checked outside the Worker.
+- Reply headers are sanitised: invalid names and non-string values are dropped, and `set-cookie`, the two CORS `access-control-allow-*` headers and the headers that act on a whole origin (`alt-svc`, `clear-site-data`, `nel`, `report-to`, `service-worker-allowed`) are removed. So are the framing headers such as `content-length`, the sign-in headers such as `www-authenticate`, and `refresh`. More than 50 headers, or 16,384 characters of them, fail the run.
 
 **Timeouts.** A 5-second timer inside the Worker stops scripts that await. A script that never yields cannot be stopped by that timer, so the server also terminates the Worker after 10 seconds.
 
@@ -516,7 +516,7 @@ hooklab/
       sign-in-email.ts             #   Email link message
     utils/                         #   JWT and certificate checks, validators, sanitizers, SQL assembler, quota, CSV
     workers/
-      sandbox.worker.ts            #   Isolated worker for user script execution
+      sandbox.worker.ts            #   Worker that runs a user script
 
   diagrams/                        # Mermaid sources and SVG renders
   specs/                           # Numbered design documents (001-024)
