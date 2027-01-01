@@ -105,3 +105,31 @@ Deno.test("a query that fails gives back the bytes it reserved", async () => {
     await response.body?.cancel();
   }, answerWith(ANSWERABLE));
 });
+
+Deno.test("bytes reserved before midnight are corrected on the same day", async () => {
+  const TOMORROW = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  const realToISOString = Date.prototype.toISOString;
+
+  await withFakeBackend({}, async (backend) => {
+    const answer = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      if (!String(input).endsWith("/queries")) return answer(input, init);
+
+      Date.prototype.toISOString = () => `${TOMORROW}T00:00:01.000Z`;
+      return Promise.resolve(new Response("failed", { status: 500 }));
+    };
+
+    try {
+      const response = await askAsGuest("midnight");
+      await response.body?.cancel();
+    } finally {
+      Date.prototype.toISOString = realToISOString;
+    }
+
+    assertEquals(usage(backend, "midnight"), { queriesUsed: 1, bytesUsed: 0 });
+    assertEquals(
+      backend.documents.has(`report_quotas/midnight_${TOMORROW}`),
+      false,
+    );
+  }, answerWith(ANSWERABLE));
+});

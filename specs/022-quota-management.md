@@ -37,7 +37,7 @@ Limits on what one account can use, set by whether it is a guest or a registered
 A webhook has no token, so the tier comes from `isAnonymous` on the owner's user document. The rules stop a guest from setting it to `false`. When the field is missing, the guest limit applies.
 
 ### Daily Reporting Limits
-Questions and scanned bytes are reserved the same way. A question is not given back when the model fails, because the call has been paid for. Bytes are reserved from the dry-run estimate, then corrected to what the query scanned, or given back when it fails.
+Questions and scanned bytes are reserved the same way. A question is not given back when the model fails, because the call has been paid for. Bytes are reserved from the dry-run estimate, then corrected to what the query scanned, or given back when it fails. One request uses one day from start to end, so a correction made after midnight goes to the day that holds the reservation.
 
 ### Per-Minute Limit
 Each server instance counts in memory, so the real limit grows with the number of instances.

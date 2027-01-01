@@ -15,37 +15,40 @@ export function todayKey(): string {
   return new Date().toISOString().split("T")[0]; // "2026-03-28"
 }
 
-export function quotaDocId(userId: string): string {
-  return `${userId}_${todayKey()}`;
-}
-
-interface QuotaDoc {
+export interface QuotaDay {
   userId: string;
   date: string;
+}
+
+export function quotaToday(userId: string): QuotaDay {
+  return { userId, date: todayKey() };
+}
+
+export function quotaDocId({ userId, date }: QuotaDay): string {
+  return `${userId}_${date}`;
+}
+
+interface QuotaDoc extends QuotaDay {
   queriesUsed: number;
   bytesUsed: number;
 }
 
-async function getQuotaDoc(userId: string): Promise<QuotaDoc> {
-  const docId = quotaDocId(userId);
-  const doc = await getDocument(COLLECTION, docId);
-  if (doc && doc.date === todayKey()) {
-    return {
-      userId: doc.userId as string,
-      date: doc.date as string,
-      queriesUsed: (doc.queriesUsed as number) || 0,
-      bytesUsed: (doc.bytesUsed as number) || 0,
-    };
-  }
-  return { userId, date: todayKey(), queriesUsed: 0, bytesUsed: 0 };
+async function getQuotaDoc(quotaDay: QuotaDay): Promise<QuotaDoc> {
+  const doc = await getDocument(COLLECTION, quotaDocId(quotaDay));
+
+  return {
+    ...quotaDay,
+    queriesUsed: doc?.queriesUsed || 0,
+    bytesUsed: doc?.bytesUsed || 0,
+  };
 }
 
 /** Gets current quota status for a user */
 export async function getQuotaStatus(
-  userId: string,
+  quotaDay: QuotaDay,
   isAnonymous: boolean,
 ): Promise<QuotaStatus> {
-  const doc = await getQuotaDoc(userId);
+  const doc = await getQuotaDoc(quotaDay);
   const tier = isAnonymous ? "guest" : "registered";
   const limits = REPORT_QUOTAS[tier];
   return {
@@ -58,7 +61,7 @@ export async function getQuotaStatus(
 
 export async function reserveWithinLimit(
   collection: string,
-  userId: string,
+  quotaDay: QuotaDay,
   field: string,
   amount: number,
   limit: number,
@@ -66,8 +69,8 @@ export async function reserveWithinLimit(
   const add = (delta: number) =>
     incrementFields(
       collection,
-      quotaDocId(userId),
-      { userId, date: todayKey() },
+      quotaDocId(quotaDay),
+      { ...quotaDay },
       { [field]: delta },
     );
 
@@ -79,17 +82,17 @@ export async function reserveWithinLimit(
 }
 
 export async function reserveQuestion(
-  userId: string,
+  quotaDay: QuotaDay,
   isAnonymous: boolean,
 ): Promise<string | null> {
   const { queriesUsed, queriesLimit } = await getQuotaStatus(
-    userId,
+    quotaDay,
     isAnonymous,
   );
   const reserved = queriesUsed < queriesLimit &&
     await reserveWithinLimit(
       COLLECTION,
-      userId,
+      quotaDay,
       "queriesUsed",
       1,
       queriesLimit,
@@ -100,15 +103,15 @@ export async function reserveQuestion(
 }
 
 export async function reserveBytes(
-  userId: string,
+  quotaDay: QuotaDay,
   isAnonymous: boolean,
   estimatedBytes: number,
 ): Promise<string | null> {
-  const { bytesUsed, bytesLimit } = await getQuotaStatus(userId, isAnonymous);
+  const { bytesUsed, bytesLimit } = await getQuotaStatus(quotaDay, isAnonymous);
   const reserved = bytesUsed + estimatedBytes <= bytesLimit &&
     await reserveWithinLimit(
       COLLECTION,
-      userId,
+      quotaDay,
       "bytesUsed",
       estimatedBytes,
       bytesLimit,
@@ -121,15 +124,15 @@ export async function reserveBytes(
 }
 
 export async function correctReservedBytes(
-  userId: string,
+  quotaDay: QuotaDay,
   difference: number,
 ): Promise<void> {
   if (difference === 0) return;
 
   await incrementFields(
     COLLECTION,
-    quotaDocId(userId),
-    { userId, date: todayKey() },
+    quotaDocId(quotaDay),
+    { ...quotaDay },
     { bytesUsed: difference },
   );
 }

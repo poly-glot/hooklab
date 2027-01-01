@@ -32,6 +32,7 @@ import { BigQueryError, LLMError } from "../services/errors.ts";
 import {
   correctReservedBytes,
   getQuotaStatus,
+  quotaToday,
   reserveBytes,
   reserveQuestion,
 } from "../services/report-quota.ts";
@@ -169,7 +170,8 @@ reports.post("/query", async (c) => {
   }
 
   try {
-    const limitError = await reserveQuestion(userId, isAnonymous);
+    const quotaDay = quotaToday(userId);
+    const limitError = await reserveQuestion(quotaDay, isAnonymous);
     if (limitError) {
       return c.json({ error: limitError }, 429);
     }
@@ -226,7 +228,7 @@ reports.post("/query", async (c) => {
     }
 
     const bytesError = await reserveBytes(
-      userId,
+      quotaDay,
       isAnonymous,
       dryRun.totalBytesProcessed,
     );
@@ -242,7 +244,7 @@ reports.post("/query", async (c) => {
       scannedBytes = queryResult.totalBytesProcessed;
     } finally {
       await correctReservedBytes(
-        userId,
+        quotaDay,
         scannedBytes - dryRun.totalBytesProcessed,
       );
     }
@@ -311,7 +313,7 @@ reports.post("/query", async (c) => {
     });
 
     // 10. Return result
-    const quota = await getQuotaStatus(userId, isAnonymous);
+    const quota = await getQuotaStatus(quotaDay, isAnonymous);
 
     const response: ReportQueryResponse = {
       id: reportId,
@@ -355,7 +357,7 @@ reports.post("/query", async (c) => {
 reports.get("/quota", async (c) => {
   const userId = c.get("userId");
   const isAnonymous = c.get("isAnonymous");
-  const quota = await getQuotaStatus(userId, isAnonymous);
+  const quota = await getQuotaStatus(quotaToday(userId), isAnonymous);
   return c.json(quota);
 });
 
